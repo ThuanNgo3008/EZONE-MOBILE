@@ -1,0 +1,10 @@
+{
+  "name": "ezone-2-demo",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "demo": "pwsh -NoProfile -File Mobile/scripts/Start-EZoneDemo.ps1",
+    "demo:auth": "pwsh -NoProfile -File Mobile/scripts/Start-EZoneDemo.ps1 -SingleAvd",
+    "demo:stop": "pwsh -NoProfile -File Mobile/scripts/Start-RealFirebaseDemo.ps1 -Stop"
+  }
+}
