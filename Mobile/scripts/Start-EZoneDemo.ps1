@@ -57,6 +57,7 @@ Write-Host 'Starting EZone 2.0 full demo (two AVDs)...'
     -SmartModelDirectory $smart `
     -ModerationModelDirectory $moderation `
     -MediaToolsDirectory $media `
-    -Calling
+    -Calling `
+    -AllowVerifiedEiu
 
 exit $LASTEXITCODE

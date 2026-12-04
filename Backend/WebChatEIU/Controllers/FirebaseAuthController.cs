@@ -119,6 +119,26 @@ namespace WebChatEIU.Controllers
             {
                 // Không tiết lộ email có tồn tại hay không.
             }
+            catch (Exception ex)
+            {
+                // Chẩn đoán tạm thời: chỉ ghi tên loại lỗi.
+                var logPath = System.IO.Path.Combine(
+                    System.IO.Path.GetTempPath(),
+                    "ezone-resend-diagnostic.log");
+
+                var diagnostic =
+                    $"{DateTimeOffset.Now:O} " +
+                    $"Exception={ex.GetType().FullName} " +
+                    $"Inner={ex.InnerException?.GetType().FullName ?? "none"}" +
+                    Environment.NewLine;
+
+                System.IO.File.AppendAllText(logPath, diagnostic);
+
+                return StatusCode(500, new
+                {
+                    code = "verification_delivery_failed"
+                });
+            }
 
             return Ok(new
             {
