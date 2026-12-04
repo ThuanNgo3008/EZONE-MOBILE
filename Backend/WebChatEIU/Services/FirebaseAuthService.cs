@@ -109,7 +109,7 @@ namespace WebChatEIU.Services
 
             await _emailService.SendVerificationLinkAsync(
                 email,
-                user.DisplayName ?? "EZone User",
+                string.IsNullOrWhiteSpace(user.DisplayName) ? "EZone User" : user.DisplayName,
                 verificationLink
             );
         }
