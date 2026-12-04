@@ -1,4 +1,5 @@
 using FirebaseAdmin.Auth;
+using Google.Cloud.Firestore;
 using Grpc.Core;
 using Microsoft.AspNetCore.SignalR;
 using WebChatEIU.Models.Firestore;
@@ -21,6 +22,7 @@ public sealed class FirebaseChatConnections(
     private readonly Dictionary<string, HashSet<Connection>> byUser = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<Connection>> byRoom = new(StringComparer.Ordinal);
     private readonly Dictionary<Connection, HashSet<string>> subscriptions = new();
+    private readonly Dictionary<Connection, (string Room, long SentAt, bool Active)> typing = new();
     private readonly SemaphoreSlim authSlots = new(8);
     private readonly SemaphoreSlim[] roomGates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
 
@@ -55,6 +57,7 @@ public sealed class FirebaseChatConnections(
         foreach (var roomId in subscriptions[connection].ToArray())
             Leave(connection, roomId);
         subscriptions.Remove(connection);
+        typing.Remove(connection);
         return true;
     }
 
@@ -90,14 +93,11 @@ public sealed class FirebaseChatConnections(
         throw new HubException("Unauthorized.");
     }
 
-    private async ValueTask RevalidateAsync(string uid, CancellationToken cancellationToken)
+    private async ValueTask<FirebaseBearerSession.AccountStatus> RevalidateAsync(string uid, CancellationToken cancellationToken)
     {
         Connection[] sockets;
         lock (sync)
             sockets = byUser.TryGetValue(uid, out var current) ? current.ToArray() : [];
-        if (sockets.Length == 0)
-            return;
-
         FirebaseBearerSession.AccountStatus account;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(10));
@@ -112,8 +112,12 @@ public sealed class FirebaseChatConnections(
                 var rejected = sockets.Where(socket => !socket.IsOpen || !account.Allows(socket.Session)).ToArray();
                 var eligible = sockets.Except(rejected).ToArray();
                 Invalidate(rejected);
-                if (eligible.Length != 0 && !await IsEligibleProfileAsync(uid, budget.Token))
+                if (account.ValidAfter.HasValue &&
+                    !await IsEligibleProfileAsync(uid, budget.Token))
+                {
                     Invalidate(eligible);
+                    account = default;
+                }
             }
             finally
             {
@@ -128,7 +132,7 @@ public sealed class FirebaseChatConnections(
 
         if (account.Unavailable)
             logger.LogWarning("SignalR Firebase account revalidation unavailable.");
-
+        return account;
     }
 
     internal async Task<bool> IsEligibleProfileAsync(string uid, CancellationToken cancellationToken)
@@ -143,7 +147,7 @@ public sealed class FirebaseChatConnections(
             return user is { IsActive: true, IsBanned: false, IsDeleted: false };
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
-            ex is RpcException or OperationCanceledException)
+            ex is RpcException or OperationCanceledException or FirestoreQuotaException)
         {
             logger.LogWarning("SignalR Firestore profile revalidation unavailable.");
             return false;
@@ -207,6 +211,8 @@ public sealed class FirebaseChatConnections(
         {
             if (subscriptions.TryGetValue(connection, out var roomIds) && roomIds.Remove(roomId))
             {
+                if (typing.TryGetValue(connection, out var activity) && activity.Room == roomId)
+                    typing.Remove(connection);
                 var members = byRoom[roomId];
                 members.Remove(connection);
                 if (members.Count == 0)
@@ -215,33 +221,186 @@ public sealed class FirebaseChatConnections(
         }
     }
 
-    internal async Task BroadcastAsync(
-        string roomId, Connection sender, Func<string, IReadOnlyList<string>, Task> send)
+    internal Task SendTypingAsync(string id, string roomId, bool active,
+        Func<string, IReadOnlyList<string>, Task> send, CancellationToken cancellationToken)
+    {
+        Connection connection;
+        lock (sync)
+        {
+            if (!connections.TryGetValue(id, out var socket) || !IsAuthorized(socket) ||
+                !subscriptions[socket].Contains(roomId))
+                throw new HubException("Access denied.");
+            connection = socket;
+            var now = Environment.TickCount64;
+            var prior = typing.GetValueOrDefault(connection);
+            if (active ? prior.Room is not null && now - prior.SentAt < 1200
+                       : !prior.Active || prior.Room != roomId)
+                return Task.CompletedTask;
+            typing[connection] = (roomId, active ? now : prior.SentAt, active);
+        }
+
+        var sender = new FirebaseChatMessageSender(connection.Uid, connection.Session.AuthenticatedAt,
+            connection.Session.ExpiresAt, connection.Id);
+        return BroadcastCoreAsync(roomId, sender, send, cancellationToken, RevalidateAsync,
+            async (room, token) =>
+            {
+                using var scope = scopes.CreateScope();
+                var database = scope.ServiceProvider.GetRequiredService<FirestoreDb>();
+                var restrictions = await database.Collection("moderationStates").Document(connection.Uid)
+                    .GetSnapshotAsync(token);
+                return FirebaseAccessPolicy.IsRestricted(restrictions)
+                    ? null : await ReadRoomAndEvictAsync(room, token);
+            }, partnerOnly: true);
+    }
+
+    internal Task BroadcastAsync(
+        string roomId, FirebaseChatMessageSender sender, Func<string, IReadOnlyList<string>, Task> send,
+        CancellationToken cancellationToken) =>
+        BroadcastCoreAsync(roomId, sender, send, cancellationToken, RevalidateAsync, ReadRoomAndEvictAsync);
+
+    internal async Task NotifyPushAsync(
+        FirebaseChatMessageSender sender, FirebaseChatMessageEvent message,
+        FirebaseChatPush push, CancellationToken stop)
+    {
+        using var operation = FirestoreReadGuard.Enter("FCM notify");
+        var room = await ReadRoomAndEvictAsync(message.RoomId, stop);
+        if (!CanReceive(room, sender.Uid)) return;
+        var recipient = room!.User1Id == sender.Uid ? room.User2Id : room.User1Id;
+        await push.NotifyAsync(recipient, message, stop);
+    }
+
+    internal async Task NotifyInboxChangedAsync(
+    string roomId,
+    FirebaseChatMessageSender sender,
+    Func<IReadOnlyList<string>, Task> send,
+    CancellationToken cancellationToken)
+    {
+        lock (sync)
+        {
+            if (!byUser.Keys.Any(uid => uid != sender.Uid)) return;
+        }
+        var gate = RoomGate(roomId);
+        await gate.WaitAsync(cancellationToken);
+
+        Task? delivery = null;
+
+        try
+        {
+            // Verify the real room rather than trusting a client-supplied UID.
+            var room = await ReadRoomAndEvictAsync(
+                roomId, cancellationToken);
+
+            if (room == null || !CanReceive(room, sender.Uid))
+                return;
+
+            // Only the other participant receives the inbox notification.
+            var recipientUid = room.User1Id == sender.Uid
+                ? room.User2Id
+                : room.User1Id;
+
+            Connection[] candidates;
+
+            lock (sync)
+            {
+                candidates = byUser.TryGetValue(
+                    recipientUid, out var sockets)
+                    ? sockets.ToArray()
+                    : Array.Empty<Connection>();
+            }
+
+            if (candidates.Length == 0)
+                return;
+
+            // Revalidate both accounts before delivering anything.
+            var senderStatus = await RevalidateAsync(
+                sender.Uid, cancellationToken);
+
+            var recipientStatus = await RevalidateAsync(
+                recipientUid, cancellationToken);
+
+            var senderSession = new FirebaseBearerSession.Session(
+                sender.Uid,
+                sender.AuthenticatedAt,
+                sender.ExpiresAt);
+
+            if (sender.ExpiresAt <= DateTime.UtcNow ||
+                !senderStatus.Allows(senderSession))
+                return;
+
+            lock (sync)
+            {
+                if (!CanReceive(room, sender.Uid))
+                    return;
+
+                var recipients = candidates
+                    .Where(connection =>
+                        connections.TryGetValue(
+                            connection.Id, out var current) &&
+                        ReferenceEquals(current, connection) &&
+                        IsAuthorized(connection) &&
+                        recipientStatus.Allows(connection.Session))
+                    .Select(connection => connection.Id)
+                    .ToArray();
+
+                if (recipients.Length == 0)
+                    return;
+
+                delivery = send(recipients);
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        if (delivery != null)
+            await delivery;
+    }
+
+    // The same orchestration is exercised offline with fake data lookups. The
+    // production entry point above always supplies real Auth/Firestore guards.
+    internal async Task BroadcastCoreAsync(
+        string roomId, FirebaseChatMessageSender sender, Func<string, IReadOnlyList<string>, Task> send,
+        CancellationToken cancellationToken,
+        Func<string, CancellationToken, ValueTask<FirebaseBearerSession.AccountStatus>> revalidate,
+        Func<string, CancellationToken, Task<FirebaseChatRoom?>> readRoom,
+        bool partnerOnly = false)
     {
         var gate = RoomGate(roomId);
-        await gate.WaitAsync(sender.Closed);
+        await gate.WaitAsync(cancellationToken);
         Task delivery;
         try
         {
             Connection[] candidates;
             lock (sync)
                 candidates = byRoom.TryGetValue(roomId, out var members) ? members.ToArray() : [];
+            if (partnerOnly)
+                candidates = candidates.Where(member => member.Uid != sender.Uid).ToArray();
             if (candidates.Length == 0)
                 return;
 
             // One lookup per UID for this delivery, with per-socket auth_time and exp.
             // A sender disconnect does not cancel checks for other users.
-            await Task.WhenAll(candidates.Select(member => member.Uid).Append(sender.Uid).Distinct(StringComparer.Ordinal)
-                .Select(uid => RevalidateAsync(uid, CancellationToken.None).AsTask()));
-
-            var room = await ReadRoomAndEvictAsync(roomId, sender.Closed);
+            var checks = await Task.WhenAll(candidates.Select(member => member.Uid).Append(sender.Uid).Distinct(StringComparer.Ordinal)
+                .Select(async uid => (Uid: uid, Account: await revalidate(uid, cancellationToken))));
+            var origin = new FirebaseBearerSession.Session(sender.Uid, sender.AuthenticatedAt, sender.ExpiresAt);
+            if (sender.ExpiresAt <= DateTime.UtcNow || !checks.Single(check => check.Uid == sender.Uid).Account.Allows(origin))
+                return;
+            var room = await readRoom(roomId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             lock (sync)
             {
-                if (!IsAuthorized(sender) || !CanReceive(room, sender.Uid) ||
+                if (sender.ExpiresAt <= DateTime.UtcNow || (sender.ConnectionId is not null &&
+                    (!connections.TryGetValue(sender.ConnectionId, out var socket) || socket.Session != origin || !IsAuthorized(socket))) ||
+                    !CanReceive(room, sender.Uid) ||
                     !byRoom.TryGetValue(roomId, out var current))
                     return;
+                if (partnerOnly && (room!.Status != "Active" ||
+                    !current.Any(member => member.Id == sender.ConnectionId)))
+                    return;
 
-                var recipients = candidates.Where(member => current.Contains(member) && IsAuthorized(member))
+                var recipients = candidates.Where(member => current.Contains(member) && IsAuthorized(member) &&
+                    CanReceive(room, member.Uid) && checks.Single(check => check.Uid == member.Uid).Account.Allows(member.Session))
                     .Select(member => member.Id).ToArray();
                 if (recipients.Length == 0)
                     return;
@@ -250,8 +409,7 @@ public sealed class FirebaseChatConnections(
                 delivery = send(room!.User1Id == sender.Uid ? "User1" : "User2", recipients);
             }
         }
-        catch (Exception ex) when (!sender.Closed.IsCancellationRequested &&
-            ex is RpcException or OperationCanceledException)
+        catch (Exception ex) when (ex is RpcException or OperationCanceledException or FirestoreQuotaException)
         {
             // Persistence already succeeded. Suppress delivery if room access cannot be read.
             logger.LogWarning("SignalR message delivery suppressed because room access was unavailable.");
@@ -279,13 +437,14 @@ public sealed class FirebaseChatConnections(
             }
 
             var options = new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = stoppingToken };
-            await Parallel.ForEachAsync(users, options, RevalidateAsync);
+            await Parallel.ForEachAsync(users, options, async (uid, token) => { await RevalidateAsync(uid, token); });
             await Parallel.ForEachAsync(roomIds, options, SweepRoomAsync);
         }
     }
 
     private async ValueTask SweepRoomAsync(string roomId, CancellationToken cancellationToken)
     {
+        using var operation = FirestoreReadGuard.Enter("SignalR room revalidation");
         var gate = RoomGate(roomId);
         await gate.WaitAsync(cancellationToken);
         try
@@ -293,7 +452,7 @@ public sealed class FirebaseChatConnections(
             await ReadRoomAndEvictAsync(roomId, cancellationToken);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
-            ex is RpcException or OperationCanceledException)
+            ex is RpcException or OperationCanceledException or FirestoreQuotaException)
         {
             logger.LogWarning("SignalR room revalidation unavailable.");
         }

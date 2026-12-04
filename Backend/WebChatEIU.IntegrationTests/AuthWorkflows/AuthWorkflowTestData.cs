@@ -61,24 +61,33 @@ internal sealed class AuthWorkflowTestData : IAsyncDisposable
     };
 
     public async Task<string> AccountWithProfileAsync(bool verified = true, bool active = true,
-        bool banned = false, bool deleted = false, bool disabled = false, string? password = null)
+        bool banned = false, bool deleted = false, bool disabled = false, string? password = null,
+        string? name = null)
     {
         var dto = Registration();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var account = await Auth.CreateUserAsync(new UserRecordArgs
         {
-            Email = dto.Email, DisplayName = dto.Fullname, EmailVerified = verified, Disabled = disabled,
+            Email = dto.Email, DisplayName = name ?? dto.Fullname, EmailVerified = verified, Disabled = disabled,
             Password = password
         }, timeout.Token);
         await Users.CreateAsync(new FirebaseUser
         {
-            UserId = account.Uid, Email = dto.Email, Fullname = dto.Fullname,
+            UserId = account.Uid, Email = dto.Email, Fullname = name ?? dto.Fullname,
             IsActive = active, IsBanned = banned, IsDeleted = deleted,
             MajorCode = dto.MajorCode, Cohort = dto.Cohort, BirthYear = dto.BirthYear,
             Interests = dto.Interests
         });
         return account.Uid;
     }
+
+    internal static object RevealConsent(long epoch = 0, string name = "Offline Workflow Student") =>
+        new
+        {
+            epoch,
+            policyVersion = FirebaseIdentityRevealService.Policy,
+            nameVersion = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name)))
+        };
 
     public async Task<string> MissingAccountWithProfileAsync()
     {

@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using FirebaseAdmin.Auth;
 using Google.Cloud.Firestore;
+using Microsoft.Extensions.Configuration;
 using WebChatEIU.IntegrationTests.AuthWorkflows;
 using WebChatEIU.Models.Firestore;
 using WebChatEIU.Services;
@@ -49,13 +50,46 @@ public sealed class ChatRoomListingTests
         Assert.Equal("Anonymous Fox", room.GetProperty("partnerNickname").GetString());
         Assert.Equal(CreatedAt, room.GetProperty("createdAt").GetDateTime());
         Assert.Equal(CreatedAt, room.GetProperty("lastActivityAt").GetDateTime());
-        Assert.Equal(new[] { "createdAt", "lastActivityAt", "myRole", "partnerNickname", "roomId", "status" },
+        Assert.Equal(new[] { "createdAt", "lastActivityAt", "lastMessageAt", "lastMessageRecalled", "lastMessageSenderRole",
+                "lastMessageText", "myRole", "partnerNickname", "revealAvailable", "roomId", "status", "unreadCount" },
             room.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal));
         Assert.DoesNotContain(partner.Uid, room.GetRawText());
         Assert.DoesNotContain("Private Person", room.GetRawText());
         Assert.DoesNotContain("private@example.invalid", room.GetRawText());
         Assert.DoesNotContain("private purpose", room.GetRawText());
         Assert.Equal(JsonValueKind.Null, page.GetProperty("nextCursor").ValueKind);
+    }
+
+    [Fact]
+    public async Task ActivityCursorPromotesOldRoomAfterMessageAndPagesAcrossBothRoles()
+    {
+        await using var scenario = new Scenario();
+        await scenario.Host.StartAsync();
+        var member = await scenario.SignInAsync();
+        var partner = await scenario.SignInAsync();
+        var older = await scenario.SeedRoomAsync(member.Uid, partner.Uid, "old");
+        var newer = await scenario.SeedRoomAsync(partner.Uid, member.Uid, "new", CreatedAt.AddDays(1));
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConversationInbox:UseActivityOrder"] = "true"
+        }).Build();
+        var rooms = new FirebaseChatRoomService(scenario.Data.Database, config);
+        Assert.Equal(newer.Id, Assert.Single((await rooms.ListForMemberAsync(member.Uid, 1, null, default)).Rooms).RoomId);
+
+        using var send = await scenario.Host.SendAsync(HttpMethod.Post, "/api/firebase-chat-messages", partner.Token,
+            new { roomId = older.Id, content = "New conversation activity" });
+        Assert.Equal(HttpStatusCode.OK, send.StatusCode);
+        var first = await rooms.ListForMemberAsync(member.Uid, 1, null, default);
+        var latest = Assert.Single(first.Rooms);
+        Assert.Equal(older.Id, latest.RoomId);
+        Assert.Equal(1, latest.User1UnreadCount);
+        var next = await rooms.ListForMemberAsync(member.Uid, 1, Assert.IsType<string>(first.NextCursor), default);
+        Assert.Equal(newer.Id, Assert.Single(next.Rooms).RoomId);
+
+        using var read = await scenario.Host.SendAsync(HttpMethod.Post, $"/api/firebase-chat-messages/{older.Id}/read",
+            member.Token, new { observedLastMessageId = latest.LastMessageId });
+        Assert.True(read.IsSuccessStatusCode);
+        Assert.Equal(0, (await rooms.GetRoomByIdAsync(older.Id))!.User1UnreadCount);
     }
 
     [Fact]
@@ -175,7 +209,9 @@ public sealed class ChatRoomListingTests
             .Single(item => item.GetProperty("roomId").GetString() == room.Id);
         Assert.Equal(persisted.GetValue<Timestamp>("CreatedAt").ToDateTime(),
             roomBeforeClose.GetProperty("lastActivityAt").GetDateTime());
-        Assert.DoesNotContain("Private message", roomBeforeClose.GetRawText());
+        Assert.Equal("Private message", roomBeforeClose.GetProperty("lastMessageText").GetString());
+        var outsiderRooms = await ReadPageAsync(scenario, outsider.Token);
+        Assert.DoesNotContain("Private message", outsiderRooms.GetRawText());
 
         using var unmatch = await scenario.Host.SendAsync(HttpMethod.Post, $"{Route}/{room.Id}/unmatch", member.Token);
         Assert.Equal(HttpStatusCode.OK, unmatch.StatusCode);
@@ -266,7 +302,7 @@ public sealed class ChatRoomListingTests
             await reference.CreateAsync(new FirebaseChatRoom
             {
                 User1Id = first, User2Id = second, User1Nickname = "Anonymous Fox", User2Nickname = "Anonymous Owl",
-                CreatedAt = timestamp, UpdatedAt = timestamp, BecamePersistentAt = timestamp,
+                CreatedAt = timestamp, UpdatedAt = timestamp, InboxAt = timestamp, BecamePersistentAt = timestamp,
                 Purpose = "private purpose", AffinityScore = 73
             });
             return reference;

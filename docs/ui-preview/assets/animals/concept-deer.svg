@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="character animal deer" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Deer artwork concept" focusable="false">
+  <ellipse fill="#32215f" opacity=".07" cx="60" cy="107" rx="32" ry="5"/>
+  <path fill="none" stroke="#6546c4" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M44 36 37 22V8m0 14-9-7m9 1 9-7M76 36l7-14V8m0 14 9-7m-9 1-9-7"/>
+  <path fill="#9274f4" stroke="#6546c4" stroke-width="2" d="M39 43C26 45 16 37 13 24c9-5 19 2 27 14Zm42 0c13 2 23-6 26-19-9-5-19 2-27 14Z"/>
+  <path fill="#b9a5d9" stroke="#6546c4" stroke-width="2" d="M33 46c0-14 12-16 27-16s27 2 27 16l4 21c-2 21-19 35-31 35S31 88 29 67Z"/>
+  <path fill="#ede7fa" d="M60 42c-7 10-10 21-10 32h20c0-11-3-22-10-32Z"/>
+  <ellipse fill="#fffaf6" cx="60" cy="82" rx="19" ry="14"/>
+  <g class="animal-eyes" fill="none" stroke="#32215f" stroke-linecap="round" stroke-width="4"><path d="M42 57v5M78 57v5"/></g>
+  <path fill="#32215f" d="M54 76q6-5 12 0l-6 6Z"/>
+  <path class="smile" d="M50 85q10 9 20 0" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+  <path class="thinking-mouth" display="none" d="M54 88h12" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+</svg>

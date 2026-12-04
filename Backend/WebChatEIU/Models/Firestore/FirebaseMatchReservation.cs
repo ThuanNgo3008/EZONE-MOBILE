@@ -15,6 +15,12 @@ namespace WebChatEIU.Models.Firestore
         public string User2Id { get; set; } = string.Empty;
 
         [FirestoreProperty]
+        public string? User1Animal { get; set; }
+
+        [FirestoreProperty]
+        public string? User2Animal { get; set; }
+
+        [FirestoreProperty]
         public string MatchMode { get; set; } = "Random";
 
         [FirestoreProperty]

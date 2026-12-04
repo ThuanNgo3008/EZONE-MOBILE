@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="character animal cat" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Cat artwork concept" focusable="false">
+  <ellipse fill="#32215f" opacity=".07" cx="60" cy="107" rx="32" ry="5"/>
+  <path fill="#d9cafa" stroke="#6546c4" stroke-width="2" stroke-linejoin="round" d="M24 49V22l22 13q14-6 28 0l22-13v27c12 28-4 53-36 53S12 77 24 49Z"/>
+  <path fill="#9274f4" d="m29 31 2 17 10-9Zm62 0-12 8 10 9Z"/>
+  <path fill="none" stroke="#6546c4" stroke-width="2" stroke-linecap="round" d="M54 37v7m12-7v7M23 70l13 3m-14 7 13-1m62-9-13 3m14 7-13-1"/>
+  <g class="animal-eyes" fill="none" stroke="#32215f" stroke-linecap="round" stroke-width="4"><path d="M42 57v5M78 57v5"/></g>
+  <path fill="#32215f" d="M54 76q6-5 12 0l-6 6Z"/>
+  <path class="smile" d="M50 85q10 9 20 0" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+  <path class="thinking-mouth" display="none" d="M54 88h12" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+</svg>

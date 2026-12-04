@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="character animal koala" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Koala artwork concept" focusable="false">
+  <ellipse fill="#32215f" opacity=".07" cx="60" cy="107" rx="32" ry="5"/>
+  <circle fill="#9274f4" cx="22" cy="51" r="20"/><circle fill="#9274f4" cx="98" cy="51" r="20"/>
+  <circle fill="#f8f7fc" cx="22" cy="51" r="12"/><circle fill="#f8f7fc" cx="98" cy="51" r="12"/>
+  <path fill="#d9cafa" stroke="#6546c4" stroke-width="2" d="M25 63c0-23 13-36 35-36s35 13 35 36c0 25-14 39-35 39S25 88 25 63Z"/>
+  <g class="animal-eyes" fill="none" stroke="#32215f" stroke-linecap="round" stroke-width="4"><path d="M42 57v5M78 57v5"/></g>
+  <ellipse fill="#51446d" cx="60" cy="72" rx="9" ry="11"/>
+  <path class="smile" d="M50 85q10 9 20 0" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+  <path class="thinking-mouth" display="none" d="M54 88h12" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+</svg>

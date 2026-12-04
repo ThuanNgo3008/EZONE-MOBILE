@@ -1,3 +1,4 @@
+// dùng keychain để lưu lại Refresh Token
 import * as Keychain from 'react-native-keychain';
 
 const FIREBASE_SERVICE = 'ezone.firebase.session';

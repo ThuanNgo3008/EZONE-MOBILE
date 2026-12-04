@@ -33,6 +33,8 @@ public sealed class HttpJwtSecurityTests
     [InlineData("POST", "/api/firebase-match-reservations/fixture/ready")]
     [InlineData("POST", Rooms + "fixture/unmatch")]
     [InlineData("POST", Rooms + "fixture/reports")]
+    [InlineData("GET", Rooms + "reports/mine")]
+    [InlineData("GET", "/api/firebase-moderation/appeals")]
     public async Task ProtectedEndpoints_ChallengeAnonymousRequests(string method, string path)
     {
         await using var data = new AuthWorkflowTestData();
@@ -41,6 +43,67 @@ public sealed class HttpJwtSecurityTests
         using var response = await host.SendAsync(new HttpMethod(method), path);
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Contains(response.Headers.WwwAuthenticate, value => value.Scheme == "Bearer");
+    }
+
+    [Fact]
+    public async Task ReportAndAppealHistory_IsAccountScopedAndDoesNotProjectPrivateReviewData()
+    {
+        await using var data = new AuthWorkflowTestData();
+        await using var host = new HttpSecurityHost(data);
+        await host.StartAsync();
+        var (a, ua) = await host.SignInAsync();
+        var (b, ub) = await host.SignInAsync();
+        var at = host.Sign(ua);
+        var bt = host.Sign(ub);
+        var chat = new FirebaseChatRoomService(data.Database);
+        var reports = data.Database.Collection("reports");
+        var keys = new List<string>();
+        foreach (var reason in new[] { "privacy", "scam" })
+        {
+            var room = await chat.CreateRoomAsync(a, b, "Anonymous Fox", "Anonymous Panda");
+            using var response = await host.SendAsync(HttpMethod.Post, Rooms + room.RoomId + "/reports", at,
+                new { reportType = "User", reason, description = "Private submitted evidence" });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var report = await response.Content.ReadFromJsonAsync<JsonElement>();
+            keys.Add(report.GetProperty("reportId").GetString()!);
+        }
+        await reports.Document(keys[0]).UpdateAsync(new Dictionary<string, object>
+        {
+            ["Status"] = "Credible", ["ReviewedBy"] = "private-reviewer"
+        });
+        const string listing = Rooms + "reports/mine";
+        async Task<JsonElement> Get(string path, string token)
+        {
+            using var result = await host.SendAsync(HttpMethod.Get, path, token);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            Assert.True(result.Headers.CacheControl?.NoStore);
+            return await result.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        var first = await Get(listing + "?pageSize=1", at);
+        var cursor = first.GetProperty("nextCursor").GetString()!;
+        var items = first.GetProperty("reports").EnumerateArray().Concat(
+            (await Get(listing + "?pageSize=1&cursor=" + cursor, at)).GetProperty("reports").EnumerateArray()).ToArray();
+        Assert.Equal(keys.Order(), items.Select(item => item.GetProperty("reportId").GetString()!).Order());
+        Assert.Contains(items, item => item.GetProperty("status").GetString() == "Reviewed");
+        Assert.Contains(items, item => item.GetProperty("status").GetString() == "Received");
+        foreach (var item in items)
+            Assert.Equal(new[] { "createdAt", "reason", "reportId", "status" }, item.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Empty((await Get(listing, bt)).GetProperty("reports").EnumerateArray());
+        Assert.Empty((await Get(listing + "?cursor=" + cursor, bt)).GetProperty("reports").EnumerateArray());
+        using var malformed = await host.SendAsync(HttpMethod.Get, listing + "?cursor=invalid", at);
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+
+        var appeal = data.Database.Collection("moderationCases").Document();
+        await appeal.SetAsync(new Dictionary<string, object>
+        {
+            ["UserId"] = a, ["AppealStatus"] = "Pending", ["AppealedAt"] = Timestamp.GetCurrentTimestamp(),
+            ["AppealReason"] = "Private reason", ["Content"] = "Private moderation evidence"
+        });
+        var mine = Assert.Single((await Get("/api/firebase-moderation/appeals", at)).GetProperty("appeals").EnumerateArray());
+        Assert.Equal("Pending", mine.GetProperty("status").GetString());
+        Assert.Equal(new[] { "kind", "reference", "status", "submittedAt" }, mine.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Empty((await Get("/api/firebase-moderation/appeals", bt)).GetProperty("appeals").EnumerateArray());
+        await appeal.DeleteAsync();
     }
 
     [Theory]
@@ -198,8 +261,15 @@ public sealed class HttpJwtSecurityTests
             Assert.Equal("Active", (await service.GetRoomByIdAsync(room.RoomId))!.Status);
             Assert.Empty((await data.Database.Collection("reports").WhereEqualTo("RoomId", room.RoomId).GetSnapshotAsync()).Documents);
             await ExpectAsync(host, HttpMethod.Post, path + "/reports", HttpStatusCode.BadRequest, member, new { });
-            await ExpectAsync(host, HttpMethod.Post, path + "/reports", HttpStatusCode.OK, member, Report);
-            await ExpectAsync(host, HttpMethod.Post, path + "/reports", HttpStatusCode.Conflict, member, Report);
+            using var firstReport=await host.SendAsync(HttpMethod.Post,path+"/reports",member,Report);
+            using var retriedReport=await host.SendAsync(HttpMethod.Post,path+"/reports",member,Report);
+            Assert.Equal(HttpStatusCode.OK,firstReport.StatusCode);
+            Assert.Equal(HttpStatusCode.OK,retriedReport.StatusCode);
+            // The finalized policy makes identical incident retries idempotent even after closure.
+            Assert.Equal(await firstReport.Content.ReadAsStringAsync(),await retriedReport.Content.ReadAsStringAsync());
+            var onlyReport=Assert.Single((await data.Database.Collection("reports").WhereEqualTo("RoomId",room.RoomId).GetSnapshotAsync()).Documents);
+            Assert.Single((await onlyReport.Reference.Collection("evidence").GetSnapshotAsync()).Documents);
+            Assert.Equal("Closed",(await service.GetRoomByIdAsync(room.RoomId))!.Status);
 
             await data.Auth.UpdateUserAsync(new UserRecordArgs { Uid = memberId, Disabled = true });
             using var disabledHistory = await host.SendAsync(HttpMethod.Get, Messages + room.RoomId, member);

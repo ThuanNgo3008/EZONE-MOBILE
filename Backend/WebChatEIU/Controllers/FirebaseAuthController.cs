@@ -12,16 +12,21 @@ namespace WebChatEIU.Controllers
     public class FirebaseAuthController : ControllerBase
     {
         private readonly FirebaseAuthService _authService;
+        private readonly CloudDemoAccounts? _demoAccounts;
 
         public FirebaseAuthController(
-            FirebaseAuthService authService)
+            FirebaseAuthService authService, CloudDemoAccounts? demoAccounts = null)
         {
             _authService = authService;
+            _demoAccounts = demoAccounts;
         }
 
         [HttpPost("register")]
+        [EnableRateLimiting("Registration")]
         public async Task<IActionResult> Register([FromBody] RegisterDto dto)
         {
+            if (_demoAccounts?.Allows(dto.Email) == false)
+                return StatusCode(StatusCodes.Status403Forbidden, new { code = "registration_not_allowed" });
             try
             {
                 var uid = await _authService.RegisterAsync(dto);
@@ -43,6 +48,10 @@ namespace WebChatEIU.Controllers
                     emailVerificationRequired = true,
                     verificationEmailSent = false
                 });
+            }
+            catch (FirebaseAuthException ex) when (ex.AuthErrorCode == AuthErrorCode.EmailAlreadyExists)
+            {
+                return Conflict(new { code = "email_already_registered" });
             }
             catch (FirebaseAuthException ex)
             {
@@ -103,7 +112,8 @@ namespace WebChatEIU.Controllers
         {
             try
             {
-                await _authService.ResendVerificationEmailAsync(dto.Email);
+                if (_demoAccounts?.Allows(dto.Email) != false)
+                    await _authService.ResendVerificationEmailAsync(dto.Email);
             }
             catch (FirebaseAuthException)
             {

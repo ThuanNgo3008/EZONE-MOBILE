@@ -20,6 +20,9 @@ namespace WebChatEIU.Models.Firestore
         public string Fullname { get; set; } = string.Empty;
 
         [FirestoreProperty]
+        public bool PendingEmailVerification { get; set; }
+
+        [FirestoreProperty]
         public string? Gender { get; set; }
 
         [FirestoreProperty]

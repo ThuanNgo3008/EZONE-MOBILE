@@ -34,3 +34,5 @@ application_default_credentials.json
 *.db-wal
 *.csproj.user
 .xcode.env.local
+/Mobile/android/app/src/realFirebase/google-services.json
+/firebase-debug.log

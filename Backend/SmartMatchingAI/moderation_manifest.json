@@ -1,0 +1,11 @@
+{
+  "model": "Horizon-Labs/multilingual-toxicity-small",
+  "files": {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "tokenizer.json": "4379fe7f4a7af10b1ac15ffc8ae90f446f92082393699e9dd54b8c3b5ec0abad",
+    "onnx/model_quantized.onnx": "44d470dcb255c3b369dcfb2b0bab12610513e5cca635325ea86bf104a14f0080",
+    "config.json": "cfd6935691cc4225216fa04d32cca9669d85521d36da74c6ff42d7aa00da4365"
+  },
+  "license": "Apache-2.0",
+  "revision": "a3c77222591af24ff81425c84146741c869f7835"
+}

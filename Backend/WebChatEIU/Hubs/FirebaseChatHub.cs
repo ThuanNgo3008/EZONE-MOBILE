@@ -6,9 +6,9 @@ namespace WebChatEIU.Hubs;
 
 [Authorize(Policy = "FirebaseUser")]
 public class FirebaseChatHub(
-    FirebaseChatMessageService messageService,
+    FirebaseChatMessageDispatcher dispatcher,
     ModerationService moderationService,
-    FirebaseChatConnections connections) : Hub
+    FirebaseChatConnections connections, FirebaseCallSignaling calling) : Hub
 {
     internal const string Route = "/firebaseChatHub";
 
@@ -27,13 +27,34 @@ public class FirebaseChatHub(
         await base.OnConnectedAsync();
     }
 
-    public override Task OnDisconnectedAsync(Exception? exception)
+    public override async Task OnDisconnectedAsync(Exception? exception)
     {
         connections.Remove(Context.ConnectionId);
-        return base.OnDisconnectedAsync(exception);
+        await calling.DisconnectAsync(Context.ConnectionId);
+        await base.OnDisconnectedAsync(exception);
     }
 
+    public Task<bool> ListenForCalls() => calling.ListenAsync(Context.ConnectionId, Context.ConnectionAborted);
+
+    public Task StopListeningForCalls() => calling.DisconnectAsync(Context.ConnectionId);
+
+    public Task<CallSignal> StartCall(string roomId, string kind) =>
+        calling.StartAsync(Context.ConnectionId, roomId, kind, Context.ConnectionAborted);
+
+    public Task UpdateCall(string callId, string action, string? payload) =>
+        calling.UpdateAsync(Context.ConnectionId, callId, action, payload, Context.ConnectionAborted);
+
     public Task<string> Ping() => Task.FromResult("pong");
+
+    public Task SetTyping(string roomId, bool active)
+    {
+        if (InvalidRoomId(roomId) || roomId.Length > 128)
+            throw new HubException("Invalid room ID.");
+        return connections.SendTypingAsync(Context.ConnectionId, roomId, active,
+            (senderRole, recipients) => Clients.Clients(recipients)
+                .SendAsync("RoomTypingChanged", new { roomId, senderRole, active }, Context.ConnectionAborted),
+            Context.ConnectionAborted);
+    }
 
     public async Task JoinRoom(string roomId)
     {
@@ -77,15 +98,13 @@ public class FirebaseChatHub(
         try
         {
             // The message service transaction independently checks current room access.
-            var message = await messageService.SendMessageAsync(roomId, connection.Uid, content, connection.Closed);
-            await connections.BroadcastAsync(roomId, connection, (senderRole, recipients) =>
-                Clients.Clients(recipients).SendAsync("ReceiveMessage", new
-                {
-                    message.MessageId,
-                    SenderRole = senderRole,
-                    message.Content,
-                    CreatedAt = message.CreatedAt.ToDateTime()
-                }));
+            await dispatcher.SendAsync(roomId, new(connection.Uid,
+                connection.Session.AuthenticatedAt, connection.Session.ExpiresAt, connection.Id),
+                content, connection.Closed);
+        }
+        catch (ModerationRejectedException error)
+        {
+            throw new HubException(error.Code);
         }
         catch (ArgumentException)
         {

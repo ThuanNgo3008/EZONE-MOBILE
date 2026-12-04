@@ -4,16 +4,24 @@ using WebChatEIU.Models.Firestore;
 
 namespace WebChatEIU.Services
 {
-    public class FirebaseChatMessageService
+    public class FirebaseChatMessageService : IFirebaseChatMessageWriter
     {
         private readonly FirestoreDb _firestoreDb;
+        private readonly FirebaseTextModerationService _moderation;
 
-        public FirebaseChatMessageService(FirestoreDb firestoreDb)
+        public FirebaseChatMessageService(FirestoreDb firestoreDb, FirebaseTextModerationService? moderation = null)
         {
             _firestoreDb = firestoreDb;
+            _moderation = moderation ?? new FirebaseTextModerationService(firestoreDb,
+                new ConfigurationBuilder().Build(), new LocalTextModerationInference());
         }
 
         public async Task<FirebaseChatMessage> SendMessageAsync(
+            string roomId, string senderId, string content,
+            CancellationToken cancellationToken = default) =>
+            (await PersistAsync(roomId, senderId, content, cancellationToken)).Message;
+
+        public async Task<FirebasePersistedMessage> PersistAsync(
             string roomId,
             string senderId,
             string content,
@@ -32,6 +40,8 @@ namespace WebChatEIU.Services
                 throw new ArgumentException("Invalid message content.");
             }
 
+            await _moderation.EvaluateAsync(roomId, senderId, content, cancellationToken);
+
             var roomReference = _firestoreDb
                 .Collection("chatRooms")
                 .Document(roomId);
@@ -48,7 +58,7 @@ namespace WebChatEIU.Services
                 CreatedAt = Timestamp.FromDateTime(DateTime.UtcNow)
             };
 
-            await _firestoreDb.RunTransactionAsync(async transaction =>
+            var senderRole = await _firestoreDb.RunTransactionAsync(async transaction =>
             {
                 var snapshot = await transaction
                     .GetSnapshotAsync(roomReference);
@@ -87,18 +97,106 @@ namespace WebChatEIU.Services
                 }
 
 
+                await _moderation.CheckRestrictionAsync(transaction, senderId);
+                var profile = await transaction.GetSnapshotAsync(_firestoreDb.Collection("users").Document(senderId));
+                if (profile.Exists && profile.ContainsField("IsBanned") && profile.GetValue<bool>("IsBanned")) throw new UnauthorizedAccessException();
                 transaction.Create(messageReference, message);
-                if (!snapshot.ContainsField("UpdatedAt") || message.CreatedAt.CompareTo(room.UpdatedAt) > 0)
-                    transaction.Update(roomReference, "UpdatedAt", message.CreatedAt);
+
+                var senderRole = room.User1Id == senderId ? "User1" : "User2";
+
+                var updates = new Dictionary<string, object>();
+
+                // Only the newest message may replace the conversation preview.
+                if (!room.LastMessageAt.HasValue ||
+                    message.CreatedAt.CompareTo(room.LastMessageAt.Value) >= 0)
+                {
+                    updates["LastMessageText"] = message.Content;
+                    updates["LastMessageAt"] = message.CreatedAt;
+                    updates["InboxAt"] = message.CreatedAt;
+                    updates["LastMessageId"] = message.MessageId;
+                    updates["LastMessageSenderRole"] = senderRole;
+                    updates["LastMessageRecalled"] = false;
+                }
+
+                // Increase the OTHER participant's unread counter.
+                var unreadField = senderRole == "User1"
+                    ? "User2UnreadCount"
+                    : "User1UnreadCount";
+
+                updates[unreadField] = FieldValue.Increment(1);
+
+                if (!snapshot.ContainsField("UpdatedAt") ||
+                    message.CreatedAt.CompareTo(room.UpdatedAt) > 0)
+                {
+                    updates["UpdatedAt"] = message.CreatedAt;
+                }
+
+                transaction.Update(roomReference, updates);
+
+                return senderRole;
             }, cancellationToken: cancellationToken);
 
-            return message;
+            return new FirebasePersistedMessage(message, roomId, senderRole);
         }
 
+        public async Task<bool> MarkReadAsync(
+    string roomId,
+    string userId,
+    string observedLastMessageId,
+    CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(roomId) ||
+                roomId.Contains('/') ||
+                string.IsNullOrWhiteSpace(userId) ||
+                string.IsNullOrWhiteSpace(observedLastMessageId) ||
+                observedLastMessageId.Contains('/'))
+            {
+                throw new ArgumentException("Invalid read request.");
+            }
+
+            var roomReference = _firestoreDb
+                .Collection("chatRooms")
+                .Document(roomId);
+
+            return await _firestoreDb.RunTransactionAsync(
+                async transaction =>
+                {
+                    var snapshot = await transaction
+                        .GetSnapshotAsync(roomReference);
+
+                    if (!snapshot.Exists)
+                        throw new InvalidOperationException("Room not found.");
+
+                    var room = snapshot.ConvertTo<FirebaseChatRoom>();
+
+                    if (room.User1Id != userId &&
+                        room.User2Id != userId)
+                    {
+                        throw new UnauthorizedAccessException(
+                            "User is not a room member.");
+                    }
+
+                    // Do not clear unread messages that arrived
+                    // after the client observed the conversation.
+                    if (room.LastMessageId != observedLastMessageId)
+                        return false;
+
+                    var field = room.User1Id == userId
+                        ? "User1UnreadCount"
+                        : "User2UnreadCount";
+
+                    if ((room.User1Id == userId ? room.User1UnreadCount : room.User2UnreadCount) != 0)
+                        transaction.Update(roomReference, field, 0L);
+
+                    return true;
+                },
+                cancellationToken: cancellationToken);
+        }
 
         public async Task<(
             List<FirebaseChatMessage> Messages,
-            string? NextCursor)> GetMessagesAsync(
+            string? NextCursor,
+            string User1Id)> GetMessagesAsync(
             string roomId,
             string userId,
             int pageSize = 20,
@@ -178,7 +276,7 @@ namespace WebChatEIU.Services
                     document.ConvertTo<FirebaseChatMessage>())
                 .ToList();
 
-            return (messages, nextCursor);
+            return (messages, nextCursor, room.User1Id);
         }
 
     }

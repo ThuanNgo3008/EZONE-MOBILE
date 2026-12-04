@@ -12,6 +12,54 @@ namespace WebChatEIU.IntegrationTests.SignalRSecurity;
 [Trait("Category", "SignalRSecurity")]
 public sealed class SignalRTransportTests
 {
+    [Fact]
+    public async Task RestPersistenceNotifiesOnlyAuthorizedRoom_UsesAuthoritativeIdsAndRejectsClosedWrites()
+    {
+        await using var scenario = new SignalRScenario();
+        await scenario.StartAsync();
+        var (aId, aUnsigned) = await scenario.Host.SignInAsync();
+        var (bId, bUnsigned) = await scenario.Host.SignInAsync();
+        var (cId, cUnsigned) = await scenario.Host.SignInAsync();
+        var aToken = scenario.Host.Sign(aUnsigned);
+        var bToken = scenario.Host.Sign(bUnsigned);
+        var a = await scenario.ConnectAsync(aToken);
+        var b = await scenario.ConnectAsync(bToken);
+        var c = await scenario.ConnectAsync(scenario.Host.Sign(cUnsigned));
+        var ab = await scenario.CreateRoomAsync(aId, bId);
+        var ac = await scenario.CreateRoomAsync(aId, cId);
+        await a.JoinAsync(ab); await a.JoinAsync(ac);
+        await b.JoinAsync(ab); await c.JoinAsync(ac);
+
+        using var response = await scenario.Host.SendAsync(HttpMethod.Post,
+            "/api/firebase-chat-messages", aToken, new { roomId = ab, content = "Local REST delivery fixture" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var dto = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var savedId = dto.RootElement.GetProperty("messageId").GetString();
+        var partner = await b.ReceiveAsync();
+        var echo = await a.ReceiveAsync();
+        Assert.Equal(ab, partner.RoomId); Assert.Equal(ab, echo.RoomId);
+        Assert.Equal(savedId, partner.MessageId); Assert.Equal(savedId, echo.MessageId);
+        Assert.Equal("User1", partner.SenderRole);
+        Assert.Equal(dto.RootElement.GetProperty("content").GetString(), partner.Content);
+        Assert.Equal(dto.RootElement.GetProperty("createdAt").GetDateTime(), partner.CreatedAt);
+        Assert.Single((await scenario.Data.Database.Collection("chatRooms").Document(ab).Collection("messages").GetSnapshotAsync()).Documents);
+        await c.AssertNoQueuedMessageAsync(); await a.AssertNoQueuedMessageAsync(); await b.AssertNoQueuedMessageAsync();
+
+        using var denied = await scenario.Host.SendAsync(HttpMethod.Post,
+            "/api/firebase-chat-messages", scenario.Host.Sign(cUnsigned), new { roomId = ab, content = "Must not persist" });
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        await a.AssertNoQueuedMessageAsync(); await b.AssertNoQueuedMessageAsync();
+
+        using var unmatch = await scenario.Host.SendAsync(HttpMethod.Post, $"/api/firebase-chat-rooms/{ab}/unmatch", aToken);
+        Assert.Equal(HttpStatusCode.OK, unmatch.StatusCode);
+        using var closed = await scenario.Host.SendAsync(HttpMethod.Post,
+            "/api/firebase-chat-messages", bToken, new { roomId = ab, content = "Closed write" });
+        Assert.Equal(HttpStatusCode.Conflict, closed.StatusCode);
+        await a.AssertNoQueuedMessageAsync(); await b.AssertNoQueuedMessageAsync();
+        Assert.Single((await scenario.Data.Database.Collection("chatRooms").Document(ab).Collection("messages").GetSnapshotAsync()).Documents);
+        Assert.Equal("Active", (await scenario.Data.Database.Collection("chatRooms").Document(ac).GetSnapshotAsync()).GetValue<string>("Status"));
+    }
+
     [Theory]
     [InlineData("Anonymous", HttpStatusCode.Unauthorized)]
     [InlineData("Invalid", HttpStatusCode.Unauthorized)]

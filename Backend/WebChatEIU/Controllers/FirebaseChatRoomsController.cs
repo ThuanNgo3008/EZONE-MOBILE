@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using WebChatEIU.Services;
+using WebChatEIU.Models.Firestore;
 using WebChatEIU.DTOs;
 using Grpc.Core;
 
@@ -98,7 +99,7 @@ namespace WebChatEIU.Controllers
 
             try
             {
-                var user = await _userService.GetByIdAsync(uid, cancellationToken);
+                var user = await _userService.ReadCallerAsync(HttpContext, uid, cancellationToken);
                 if (!FirebaseMatchEligibilityService.HasEligibleProfile(user))
                     return Forbid();
 
@@ -115,9 +116,32 @@ namespace WebChatEIU.Controllers
                             room.Status,
                             CreatedAt = room.CreatedAt.ToDateTime(),
                             LastActivityAt = room.UpdatedAt.ToDateTime(),
+                            LastMessageAt = room.LastMessageAt?.ToDateTime(),
+                            // Never expose the content of a recalled message.
+                            LastMessageText =
+                                room.LastMessageAt.HasValue && !room.LastMessageRecalled
+                                    ? room.LastMessageText
+                                    : null,
+
+                            LastMessageRecalled =
+                                room.LastMessageAt.HasValue && room.LastMessageRecalled,
+
+                            LastMessageSenderRole =
+                                room.LastMessageSenderRole is "User1" or "User2"
+                                    ? room.LastMessageSenderRole
+                                    : null,
+
+                            UnreadCount = Math.Max(
+                                0L,
+                                isUser1
+                                    ? room.User1UnreadCount
+                                    : room.User2UnreadCount
+                            ),
+
                             MyRole = isUser1 ? "User1" : "User2",
-                            // The listing must stay anonymous even for imported room documents.
-                            PartnerNickname = isUser1 ? "Anonymous Panda" : "Anonymous Fox"
+                            // A discovery hint only. The private Reveal resource authorizes the name.
+                            RevealAvailable = room.Status == "Active" && room.IsRevealed,
+                            PartnerNickname = AnonymousAnimals.ForRole(isUser1 ? room.User2Nickname : room.User1Nickname, !isUser1)
                         };
                     }),
                     NextCursor = nextCursor
@@ -135,7 +159,7 @@ namespace WebChatEIU.Controllers
         }
 
         [HttpGet("{roomId}")]
-        public async Task<IActionResult> GetRoomById(string roomId)
+        public async Task<IActionResult> GetRoomById(string roomId, [FromServices] FirebaseSharingService sharing)
         {
             if (string.IsNullOrWhiteSpace(roomId))
             {
@@ -152,7 +176,7 @@ namespace WebChatEIU.Controllers
                 return Unauthorized();
             }
 
-            var currentUser = await _userService.GetByIdAsync(currentUserId);
+            var currentUser = await _userService.ReadCallerAsync(HttpContext, currentUserId, HttpContext.RequestAborted);
 
             if (currentUser == null ||
                 !currentUser.IsActive ||
@@ -183,16 +207,38 @@ namespace WebChatEIU.Controllers
                 room.Purpose,
                 room.AffinityScore,
                 room.IsRevealed,
+                SharingEnabled = sharing.IsEnabled,
 
                 MyRole = room.User1Id == currentUserId ? "User1" : "User2",
 
-                MyNickname = room.User1Id == currentUserId ? room.User1Nickname : room.User2Nickname,
+                MyNickname = AnonymousAnimals.ForRole(room.User1Id == currentUserId ? room.User1Nickname : room.User2Nickname, room.User1Id == currentUserId),
 
-                PartnerNickname = room.User1Id == currentUserId ? room.User2Nickname : room.User1Nickname,
+                PartnerNickname = AnonymousAnimals.ForRole(room.User1Id == currentUserId ? room.User2Nickname : room.User1Nickname, room.User2Id == currentUserId),
 
                 room.TemporaryEndsAt,
                 room.DecisionEndsAt
             });
+        }
+
+        [HttpGet("reports/mine")]
+        public async Task<IActionResult> MyReports(int pageSize = 20, string? cursor = null,
+            CancellationToken cancellationToken = default)
+        {
+            Response.Headers.CacheControl = "no-store";
+            if (HttpContext.Items[FirebaseBearerSession.ValidatedSessionKey] is not FirebaseBearerSession.Session session)
+                return Unauthorized();
+            var profile = await _userService.GetByIdAsync(session.Uid);
+            if (profile is null || !profile.IsActive || profile.IsBanned || profile.IsDeleted)
+                return Forbid();
+            try
+            {
+                return Ok(await _reportService.ListForReporterAsync(session.Uid, pageSize, cursor, cancellationToken));
+            }
+            catch (ArgumentException) { return BadRequest(new { message = "Invalid report listing parameters." }); }
+            catch (RpcException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
         }
 
         [HttpPost("{roomId}/reports")]

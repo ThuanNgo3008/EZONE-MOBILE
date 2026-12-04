@@ -46,6 +46,7 @@ namespace WebChatEIU.Services
                     BirthYear = dto.BirthYear,
                     Interests = dto.Interests,
                     IsActive = false,
+                    PendingEmailVerification = true,
                     CreatedDate = Timestamp.FromDateTime(
                         DateTime.UtcNow)
                 };
@@ -121,7 +122,8 @@ namespace WebChatEIU.Services
             var authUser = await FirebaseAuth.DefaultInstance
                 .GetUserAsync(uid);
 
-            if (!FirebaseMatchEligibilityService.HasEligibleAuthAccount(authUser))
+            if (!FirebaseMatchEligibilityService.HasEligibleAuthAccount(authUser) ||
+                !CloudDemoAccounts.IsEiuEmail(authUser.Email))
                 return false;
 
             // Kiểm tra hồ sơ Firestore
@@ -133,7 +135,7 @@ namespace WebChatEIU.Services
             // Chỉ cập nhật trạng thái kích hoạt
             if (!user.IsActive)
             {
-                await _userService.ActivateUserAsync(uid);
+                return await _userService.ActivateVerifiedRegistrationAsync(uid, authUser.Email, requirePending: false);
             }
 
             return true;

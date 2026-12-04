@@ -46,7 +46,10 @@ public sealed class ReportingTests(FirestoreEmulatorFixture fixture)
         Assert.True(report.EvidenceCaptured);
         await data.AssertEvidenceAsync(id, messages.Skip(3));
         await data.AssertClosedAsync(pair, cleanupPending: state != "Active");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => data.Reports.CreateReportAsync(pair.RoomId, pair.User1, "User", "Retry"));
+        var retryId = await data.Reports.CreateReportAsync(pair.RoomId, pair.User1, "User", "Retry");
+        Assert.Equal(id, retryId);
+        Assert.Equal("Abuse", (await data.Matches.ReadAsync<FirebaseReport>("reports", id)).Reason);
+        await data.AssertEvidenceAsync(id, messages.Skip(3));
         Assert.Single((await fixture.Database.Collection("reports").WhereEqualTo("RoomId", pair.RoomId).GetSnapshotAsync()).Documents);
     }
 

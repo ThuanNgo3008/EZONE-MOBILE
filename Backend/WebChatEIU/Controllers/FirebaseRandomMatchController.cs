@@ -35,11 +35,7 @@ namespace WebChatEIU.Controllers
                 var result = await _queueService
                     .FindMatchAsync(userId);
 
-                return Ok(new
-                {
-                    result.Status,
-                    result.ReservationId
-                });
+                return Ok(await _queueService.DescribeAsync(userId, result, HttpContext.RequestAborted));
             }
             catch (ArgumentException ex)
             {
@@ -70,11 +66,7 @@ namespace WebChatEIU.Controllers
                     .FindMatchAsync(userId, joinIfNeeded: false);
 
 
-                return Ok(new
-                {
-                    result.Status,
-                    result.ReservationId
-                });
+                return Ok(await _queueService.DescribeAsync(userId, result, HttpContext.RequestAborted));
             }
             catch (ArgumentException ex)
             {

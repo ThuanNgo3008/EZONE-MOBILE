@@ -26,6 +26,7 @@ public class FirebaseEndpointContractTests
         { typeof(FirebaseAuthController), nameof(FirebaseAuthController.ResendVerification), "POST", "api/firebase-auth/resend-verification", false },
         { typeof(FirebaseAuthTestController), nameof(FirebaseAuthTestController.GetMe), "GET", "api/firebase-auth-test/me", true },
         { typeof(FirebaseSessionController), nameof(FirebaseSessionController.GetMe), "GET", "api/firebase-session/me", true },
+        { typeof(FirebaseChatPushController), nameof(FirebaseChatPushController.Register), "PUT", "api/firebase-chat-push", true },
         { typeof(FirebaseChatMessagesController), nameof(FirebaseChatMessagesController.SendMessage), "POST", "api/firebase-chat-messages", true },
         { typeof(FirebaseChatMessagesController), nameof(FirebaseChatMessagesController.GetMessages), "GET", "api/firebase-chat-messages/{roomId}", true },
         { typeof(FirebaseChatRoomsController), nameof(FirebaseChatRoomsController.TestCreateRoom), "POST", "api/firebase-chat-rooms/test-create", true },

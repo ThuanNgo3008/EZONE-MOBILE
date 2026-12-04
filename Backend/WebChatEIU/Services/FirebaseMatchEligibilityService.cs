@@ -4,8 +4,28 @@ using WebChatEIU.Models.Firestore;
 namespace WebChatEIU.Services;
 
 // Auth is checked outside Firestore transactions; profile eligibility is checked inside.
-public sealed class FirebaseMatchEligibilityService(FirebaseAuth auth)
+public sealed class FirebaseMatchEligibilityService(FirebaseAuth auth, CloudDemoAccounts? demo = null)
 {
+    public bool IsCloudDemo => demo?.RestrictsToDemoAccounts == true;
+
+    public async Task<string?> FindDemoPeerAsync(string requester, CancellationToken stop = default)
+    {
+        if (demo?.Enabled != true) return null;
+        foreach (var email in demo.Emails)
+        {
+            try
+            {
+                var user = await auth.GetUserByEmailAsync(email, stop);
+                if (user.Uid != requester && HasEligibleAuthAccount(user)) return user.Uid;
+            }
+            catch (FirebaseAuthException error) when (error.AuthErrorCode == AuthErrorCode.UserNotFound)
+            {
+                // The second tester may still be registering.
+            }
+        }
+        return null;
+    }
+
     public static bool HasEligibleAuthAccount(UserRecord user) =>
         user.EmailVerified && !user.Disabled;
 
@@ -16,7 +36,8 @@ public sealed class FirebaseMatchEligibilityService(FirebaseAuth auth)
     {
         try
         {
-            return HasEligibleAuthAccount(await auth.GetUserAsync(userId));
+            var user = await auth.GetUserAsync(userId);
+            return HasEligibleAuthAccount(user) && demo?.Allows(user.Email) != false;
         }
         catch (FirebaseAuthException ex) when (ex.AuthErrorCode == AuthErrorCode.UserNotFound)
         {
