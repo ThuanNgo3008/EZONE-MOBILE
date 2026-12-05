@@ -37,9 +37,6 @@ public sealed class RegistrationTests
         var stored = (await data.Database.Collection("users").Document(uid).GetSnapshotAsync()).ToDictionary();
         Assert.DoesNotContain("Password", stored.Keys);
         Assert.DoesNotContain("ActiveCode", stored.Keys);
-        var email = Assert.Single(data.Email.Attempts);
-        Assert.Equal(dto.Email, email.Address);
-        Assert.Equal(dto.Fullname, email.Name);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             data.Queue.JoinQueueAsync(uid));
         Assert.False((await data.Database.Collection("randomMatchQueue").Document(uid).GetSnapshotAsync()).Exists);
@@ -56,7 +53,6 @@ public sealed class RegistrationTests
         Assert.Equal(AuthErrorCode.EmailAlreadyExists, error.AuthErrorCode);
         Assert.Equal(uid, (await data.Auth.GetUserByEmailAsync(dto.Email)).Uid);
         Assert.Equal(before.CreatedDate, (await data.Users.GetByIdAsync(uid))!.CreatedDate);
-        Assert.Single(data.Email.Attempts);
     }
 
     [Theory]
@@ -69,7 +65,6 @@ public sealed class RegistrationTests
         if (invalidEmail) dto.Email = "not-an-email";
         else dto.Password = "12345";
         await Assert.ThrowsAnyAsync<ArgumentException>(() => data.Service.RegisterAsync(dto));
-        Assert.Empty(data.Email.Attempts);
         Assert.Empty((await data.Database.Collection("users").WhereEqualTo("Email", dto.Email).GetSnapshotAsync()).Documents);
     }
 
@@ -89,11 +84,10 @@ public sealed class RegistrationTests
     }
 
     [Fact]
-    public async Task EmailFailure_PreservesCreatedRecords_AndControllerReportsDeliveryFailure()
+    public async Task Registration_ReportsPendingVerification_WithoutDispatchingMail()
     {
         await using var data = new AuthWorkflowTestData();
         var dto = AuthWorkflowTestData.Registration();
-        data.Email.Failure = new IOException("Synthetic email delivery failure.");
         var result = Assert.IsType<OkObjectResult>(await new FirebaseAuthController(data.Service).Register(dto));
         var body = JsonSerializer.SerializeToElement(result.Value);
         Assert.True(body.GetProperty("emailVerificationRequired").GetBoolean());
@@ -101,7 +95,6 @@ public sealed class RegistrationTests
         var uid = body.GetProperty("userId").GetString()!;
         Assert.Equal(dto.Email, (await data.Auth.GetUserAsync(uid)).Email);
         Assert.False((await data.Users.GetByIdAsync(uid))!.IsActive);
-        Assert.Single(data.Email.Attempts);
     }
 
     [Fact]
@@ -124,7 +117,6 @@ public sealed class RegistrationTests
         var missing = await Assert.ThrowsAsync<FirebaseAuthException>(() => data.Auth.GetUserAsync(createdUid));
         Assert.Equal(AuthErrorCode.UserNotFound, missing.AuthErrorCode);
         Assert.Equal("Pre-existing fixture profile", (await data.Users.GetByIdAsync(createdUid))!.Fullname);
-        Assert.Empty(data.Email.Attempts);
     }
 
     [Fact]

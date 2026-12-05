@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -20,7 +21,7 @@ using WebChatEIU.Services;
 
 namespace WebChatEIU.IntegrationTests.HttpSecurity;
 
-internal sealed class HttpSecurityHost(AuthWorkflowTestData data) : IAsyncDisposable
+internal sealed partial class HttpSecurityHost(AuthWorkflowTestData data) : IAsyncDisposable
 {
     private readonly AuthEmulatorSettings settings = AuthEmulatorSettings.FromEnvironment();
     private readonly RSA signer = RSA.Create(2048);
@@ -39,7 +40,9 @@ internal sealed class HttpSecurityHost(AuthWorkflowTestData data) : IAsyncDispos
         }
     }
 
-    public async Task StartAsync(bool useKestrel = false)
+    public async Task StartAsync(bool useKestrel = false, int port = 0, bool androidBridge = false,
+        ITextModerationInference? moderationInference = null, string? sharingRoot = null, string? mediaTools = null,
+        bool callingEnabled = false, CloudDemoAccounts? demoAccounts = null)
     {
         settings.AssertEnvironmentUnchanged();
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -49,15 +52,32 @@ internal sealed class HttpSecurityHost(AuthWorkflowTestData data) : IAsyncDispos
             Args = []
         });
         builder.Logging.ClearProviders();
+        if (androidBridge && Environment.GetEnvironmentVariable("EZONE_LOCAL_SMART_MATCH") == "1")
+            builder.Configuration["SmartMatching:Enabled"] = "true";
         if (useKestrel)
-            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, port));
         else
             builder.WebHost.UseTestServer();
 
         builder.Services.AddSingleton(data.Database);
         builder.Services.AddSingleton(data.Auth);
-        builder.Services.AddSingleton<IEmailService>(data.Email);
+        builder.Services.AddHttpContextAccessor();
         Program.AddApiServices(builder.Services);
+        if (demoAccounts is not null) builder.Services.AddSingleton(demoAccounts);
+        if (callingEnabled || androidBridge && Environment.GetEnvironmentVariable("EZONE_LOCAL_CALLING") == "1")
+            builder.Configuration["Calling:Enabled"] = "true";
+        if(sharingRoot is not null && mediaTools is not null){
+            builder.Configuration["Sharing:Enabled"]="true";
+            builder.Configuration["Sharing:Root"]=sharingRoot;
+            builder.Configuration["Sharing:FFmpeg"]=Path.Combine(mediaTools,"ffmpeg.exe");
+            builder.Configuration["Sharing:FFprobe"]=Path.Combine(mediaTools,"ffprobe.exe");
+        }
+        if (moderationInference is not null || (androidBridge && Environment.GetEnvironmentVariable("EZONE_LOCAL_MODERATION") == "1"))
+        {
+            builder.Configuration["Moderation:Enabled"] = "true";
+            builder.Configuration["Moderation:AllowLocalReviews"] = "true";
+            if (moderationInference is not null) builder.Services.AddSingleton(moderationInference);
+        }
         builder.Services.Configure<JwtBearerOptions>("Firebase", options =>
         {
             var issuer = $"https://securetoken.google.com/{settings.ProjectId}";
@@ -71,7 +91,75 @@ internal sealed class HttpSecurityHost(AuthWorkflowTestData data) : IAsyncDispos
         });
 
         app = builder.Build();
+        if (androidBridge)
+        {
+            if (!useKestrel || port != 5044)
+                throw new InvalidOperationException("Android bridge requires guarded loopback port 5044.");
+            MapAndroidBridge(app);
+        }
         Program.ConfigureApiPipeline(app);
+
+        // Development and test identity provisioning endpoints for local integration
+        app.MapPost("/api/test-dev-identity/provision", async () =>
+        {
+            var (uidA, unsignedA) = await SignInAsync();
+            var (uidB, unsignedB) = await SignInAsync();
+            var tokenA = Sign(unsignedA);
+            var tokenB = Sign(unsignedB);
+            var roomService = app.Services.GetRequiredService<FirebaseChatRoomService>();
+            var room = await roomService.CreateRoomAsync(uidA, uidB, "Anonymous Fox", "Anonymous Panda");
+            return Results.Ok(new
+            {
+                userA = new { uid = uidA, token = tokenA, role = "User1" },
+                userB = new { uid = uidB, token = tokenB, role = "User2" },
+                roomId = room.RoomId
+            });
+        });
+
+        app.MapPost("/api/test-dev-identity/send-as-partner", async (PartnerMessageRequest req) =>
+        {
+            var roomService = app.Services.GetRequiredService<FirebaseChatRoomService>();
+            var room = await roomService.GetRoomByIdAsync(req.RoomId);
+            if (room is null) return Results.NotFound("Room not found");
+            var partnerUid = room.User2Id;
+            var dispatcher = app.Services.GetRequiredService<FirebaseChatMessageDispatcher>();
+            var result = await dispatcher.SendAsync(req.RoomId,
+                new(partnerUid, DateTime.UtcNow, DateTime.UtcNow.AddHours(1)),
+                req.Content, CancellationToken.None);
+            return Results.Ok(new
+            {
+                result.MessageId,
+                result.SenderRole,
+                result.Content,
+                result.CreatedAt
+            });
+        });
+
+        app.MapPost("/api/test-dev-identity/partner-match", async () =>
+        {
+            var (uidB, unsignedB) = await SignInAsync();
+            var tokenB = Sign(unsignedB);
+            var queueService = app.Services.GetRequiredService<FirebaseRandomMatchQueueService>();
+            var result = await queueService.FindMatchAsync(uidB);
+            return Results.Ok(new
+            {
+                uid = uidB,
+                token = tokenB,
+                status = result.Status,
+                reservationId = result.ReservationId
+            });
+        });
+
+        app.MapPost("/api/test-dev-identity/partner-ready", async (PartnerReadyRequest req) =>
+        {
+            var snapshot = await data.Database.Collection("matchReservations").Document(req.ReservationId).GetSnapshotAsync();
+            if (!snapshot.Exists) return Results.NotFound("Reservation not found");
+            var partnerUid = snapshot.GetValue<string>("User2Id");
+            var reservationService = app.Services.GetRequiredService<FirebaseMatchReservationService>();
+            var result = await reservationService.SubmitReadyAsync(req.ReservationId, partnerUid);
+            return Results.Ok(new { status = result.Status, roomId = result.RoomId });
+        });
+
         await app.StartAsync();
         client = useKestrel
             ? new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
@@ -121,13 +209,14 @@ internal sealed class HttpSecurityHost(AuthWorkflowTestData data) : IAsyncDispos
             new JwtHeader(new SigningCredentials(key, SecurityAlgorithms.RsaSha256)), payload));
     }
 
-    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string? token = null, object? body = null)
+    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string? token = null, object? body = null, string? revealPolicy = null)
     {
         settings.AssertEnvironmentUnchanged();
         if (!path.StartsWith('/') || path.StartsWith("//") || path.Contains('\\'))
             throw new ArgumentException("Expected a local API path.", nameof(path));
         using var request = new HttpRequestMessage(method, path);
         if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (revealPolicy is not null) request.Headers.Add("X-EZone-Reveal-Policy", revealPolicy);
         if (body is not null) request.Content = JsonContent.Create(body);
         return await (client ?? throw new InvalidOperationException("Start the test host first.")).SendAsync(request);
     }
@@ -143,6 +232,7 @@ internal sealed class HttpSecurityHost(AuthWorkflowTestData data) : IAsyncDispos
                 {
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                     await app.StopAsync(timeout.Token);
+                    await CleanupAndroidRoomsAsync();
                 }
                 finally
                 {
@@ -156,3 +246,6 @@ internal sealed class HttpSecurityHost(AuthWorkflowTestData data) : IAsyncDispos
         }
     }
 }
+
+public sealed record PartnerMessageRequest(string RoomId, string Content);
+public sealed record PartnerReadyRequest(string ReservationId);

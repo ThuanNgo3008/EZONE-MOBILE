@@ -8,7 +8,7 @@ namespace WebChatEIU.Controllers
 {
     [ApiController]
     [Route("api/firebase-session")]
-    [Authorize(Policy = "FirebaseUser")]
+    [Authorize(Policy = FirebaseAccessPolicy.Onboarding)]
     public class FirebaseSessionController : ControllerBase
     {
         private readonly FirebaseUserService _userService;
@@ -20,7 +20,7 @@ namespace WebChatEIU.Controllers
         }
 
         [HttpGet("me")]
-        public async Task<IActionResult> GetMe()
+        public async Task<IActionResult> GetMe(CancellationToken cancellationToken = default)
         {
             // UID lấy từ Firebase ID Token
             var uid = User.FindFirst("user_id")?.Value;
@@ -34,15 +34,20 @@ namespace WebChatEIU.Controllers
             try
             {
                 authUser = await FirebaseAuth.DefaultInstance
-                    .GetUserAsync(uid);
+                    .GetUserAsync(uid, cancellationToken);
             }
             catch (FirebaseAuthException ex) when (ex.AuthErrorCode == AuthErrorCode.UserNotFound)
             {
                 return Unauthorized();
             }
 
+            if (!CloudDemoAccounts.IsEiuEmail(authUser.Email))
+                return StatusCode(403, new { code = "eiu_required" });
+
             if (!FirebaseMatchEligibilityService.HasEligibleAuthAccount(authUser))
             {
+                if (!authUser.Disabled && !authUser.EmailVerified)
+                    return StatusCode(403, new { code = "email_verification_required", userId = uid });
                 return StatusCode(403, new
                 {
                     message = "Email is not verified or account is disabled."
@@ -50,13 +55,17 @@ namespace WebChatEIU.Controllers
             }
 
             // Kiểm tra hồ sơ Firestore
-            var user = await _userService.GetByIdAsync(uid);
+            var user = await _userService.ReadCallerAsync(HttpContext, uid, cancellationToken);
 
             if (user == null)
                 return NotFound(new
                 {
                     message = "User profile not found."
                 });
+
+            if (user.PendingEmailVerification && !user.IsActive &&
+                await _userService.ActivateVerifiedRegistrationAsync(uid, authUser.Email, requirePending: true, cancellationToken))
+                user = await _userService.GetByIdAsync(uid, cancellationToken);
 
             if (!FirebaseMatchEligibilityService.HasEligibleProfile(user))
             {
@@ -70,7 +79,7 @@ namespace WebChatEIU.Controllers
             {
                 success = true,
                 userId = uid,
-                fullname = user.Fullname,
+                fullname = user!.Fullname,
                 email = user.Email
             });
         }

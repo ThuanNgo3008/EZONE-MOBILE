@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="character animal fox" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Anonymous Fox" focusable="false">
+  <ellipse fill="#32215f" opacity=".07" cx="60" cy="107" rx="32" ry="5"/>
+  <path class="fox-fill" fill="#6546c4" d="m25 49-4-33 29 19q11-5 21 0l29-19-5 35q13 29-35 51C15 83 12 65 25 49Z"/>
+  <path fill="#d9cafa" d="m27 27 4 21 13-10Zm65 0-17 11 14 10Z"/>
+  <path fill="#fffaf6" d="M23 64q23-2 37 17 15-20 37-17-8 22-37 34-29-12-37-34Z"/>
+  <g class="animal-eyes" fill="none" stroke="#32215f" stroke-linecap="round" stroke-width="4"><path d="M42 57v5M78 57v5"/></g>
+  <path fill="#32215f" d="M54 76q6-5 12 0l-6 6Z"/>
+  <path class="smile" d="M50 85q10 9 20 0" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+  <path class="thinking-mouth" display="none" d="M54 88h12" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+</svg>

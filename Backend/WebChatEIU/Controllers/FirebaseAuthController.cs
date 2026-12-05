@@ -12,16 +12,21 @@ namespace WebChatEIU.Controllers
     public class FirebaseAuthController : ControllerBase
     {
         private readonly FirebaseAuthService _authService;
+        private readonly CloudDemoAccounts? _demoAccounts;
 
         public FirebaseAuthController(
-            FirebaseAuthService authService)
+            FirebaseAuthService authService, CloudDemoAccounts? demoAccounts = null)
         {
             _authService = authService;
+            _demoAccounts = demoAccounts;
         }
 
         [HttpPost("register")]
+        [EnableRateLimiting("Registration")]
         public async Task<IActionResult> Register([FromBody] RegisterDto dto)
         {
+            if (_demoAccounts?.Allows(dto.Email) == false)
+                return StatusCode(StatusCodes.Status403Forbidden, new { code = "registration_not_allowed" });
             try
             {
                 var uid = await _authService.RegisterAsync(dto);
@@ -31,18 +36,12 @@ namespace WebChatEIU.Controllers
                     message = "Account created successfully.",
                     userId = uid,
                     emailVerificationRequired = true,
-                    verificationEmailSent = true
-                });
-            }
-            catch (VerificationEmailDeliveryException ex)
-            {
-                return Ok(new
-                {
-                    message = "Account created, but verification email could not be sent.",
-                    userId = ex.UserId,
-                    emailVerificationRequired = true,
                     verificationEmailSent = false
                 });
+            }
+            catch (FirebaseAuthException ex) when (ex.AuthErrorCode == AuthErrorCode.EmailAlreadyExists)
+            {
+                return Conflict(new { code = "email_already_registered" });
             }
             catch (FirebaseAuthException ex)
             {
@@ -55,7 +54,7 @@ namespace WebChatEIU.Controllers
         }
 
 
-        [Authorize(Policy = "FirebaseUser")]
+        [Authorize(Policy = FirebaseAccessPolicy.Onboarding)]
         [HttpPost("sync-verification")]
         public async Task<IActionResult> SyncVerification()
         {
@@ -94,25 +93,6 @@ namespace WebChatEIU.Controllers
             {
                 success = true,
                 message = "Account activated successfully."
-            });
-        }
-
-        [HttpPost("resend-verification")]
-        [EnableRateLimiting("ResendVerification")]
-        public async Task<IActionResult> ResendVerification([FromBody] ResendVerificationEmailDto dto)
-        {
-            try
-            {
-                await _authService.ResendVerificationEmailAsync(dto.Email);
-            }
-            catch (FirebaseAuthException)
-            {
-                // Không tiết lộ email có tồn tại hay không.
-            }
-
-            return Ok(new
-            {
-                message = "If the account exists and is not verified, a verification email will be sent."
             });
         }
 

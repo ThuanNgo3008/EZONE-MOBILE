@@ -9,6 +9,9 @@ namespace WebChatEIU.Models.Firestore
         public string RoomId { get; set; } = string.Empty;
 
         [FirestoreProperty]
+        public string? ConversationCode { get; set; }
+
+        [FirestoreProperty]
         public string User1Id { get; set; } = string.Empty;
 
         [FirestoreProperty]
@@ -67,5 +70,31 @@ namespace WebChatEIU.Models.Firestore
         [FirestoreProperty]
         public Timestamp UpdatedAt { get; set; } =
             Timestamp.FromDateTime(DateTime.UtcNow);
+
+        // Conversation summary - only for authorized room members.
+        [FirestoreProperty]
+        public Timestamp? InboxAt { get; set; }
+
+        [FirestoreProperty]
+        public string? LastMessageText { get; set; }
+
+        [FirestoreProperty]
+        public Timestamp? LastMessageAt { get; set; }
+
+        [FirestoreProperty]
+        public string? LastMessageId { get; set; }
+
+        [FirestoreProperty]
+        public bool LastMessageRecalled { get; set; } = false;
+
+        [FirestoreProperty]
+        public string? LastMessageSenderRole { get; set; }
+
+        // Persistent unread counters, maintained by Firestore transactions.
+        [FirestoreProperty]
+        public long User1UnreadCount { get; set; } = 0;
+
+        [FirestoreProperty]
+        public long User2UnreadCount { get; set; } = 0;
     }
 }

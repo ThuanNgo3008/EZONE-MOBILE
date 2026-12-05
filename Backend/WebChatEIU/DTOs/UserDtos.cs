@@ -71,13 +71,4 @@ namespace WebChatEIU.DTOs
         }
     }
 
-    public class ResendVerificationEmailDto
-    {
-        [Required]
-        [EmailAddress]
-        [RegularExpression(
-            @"^[a-zA-Z0-9._%+-]+@eiu\.edu\.vn$",
-            ErrorMessage = "Email must belong to EIU")]
-        public string Email { get; set; } = string.Empty;
-    }
 }

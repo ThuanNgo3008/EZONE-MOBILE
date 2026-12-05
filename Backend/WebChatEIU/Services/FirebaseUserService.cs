@@ -6,9 +6,11 @@ namespace WebChatEIU.Services
     public class FirebaseUserService
     {
         private readonly CollectionReference _users;
+        private readonly FirestoreDb _firestore;
 
         public FirebaseUserService(FirestoreDb firestore)
         {
+            _firestore = firestore;
             _users = firestore.Collection("users");
         }
 
@@ -24,6 +26,12 @@ namespace WebChatEIU.Services
             return snapshot.ConvertTo<FirebaseUser>();
         }
 
+        internal async Task<FirebaseUser?> ReadCallerAsync(HttpContext http, string uid, CancellationToken stop)
+        {
+            var snapshot = await FirebaseAccessPolicy.ReadCallerProfileAsync(http, _firestore, uid, stop);
+            return snapshot.Exists ? snapshot.ConvertTo<FirebaseUser>() : null;
+        }
+
         // Tạo hồ sơ người dùng mới
         public async Task CreateAsync(FirebaseUser user)
         {
@@ -36,12 +44,26 @@ namespace WebChatEIU.Services
         }
 
 
-        public async Task ActivateUserAsync(string uid)
+        public Task ActivateUserAsync(string uid) => _users.Document(uid).UpdateAsync("IsActive", true);
+
+        internal Task<bool> ActivateVerifiedRegistrationAsync(string uid, string email, bool requirePending,
+            CancellationToken cancellationToken = default) => _firestore.RunTransactionAsync(async transaction =>
         {
-            await _users.Document(uid).UpdateAsync(
-                "IsActive", true
-            );
-        }
+            var reference = _users.Document(uid);
+            var snapshot = await transaction.GetSnapshotAsync(reference, cancellationToken);
+            if (!snapshot.Exists) return false;
+            var profile = snapshot.ConvertTo<FirebaseUser>();
+            if (profile.IsBanned || profile.IsDeleted ||
+                !string.Equals(profile.Email, email, StringComparison.OrdinalIgnoreCase)) return false;
+            if (profile.IsActive) return true;
+            if (requirePending && !profile.PendingEmailVerification) return false;
+            transaction.Update(reference, new Dictionary<string, object>
+            {
+                ["IsActive"] = true,
+                ["PendingEmailVerification"] = FieldValue.Delete,
+            });
+            return true;
+        }, cancellationToken: cancellationToken);
 
     }
 }

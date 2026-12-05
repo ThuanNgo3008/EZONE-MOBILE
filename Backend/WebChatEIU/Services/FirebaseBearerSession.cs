@@ -8,11 +8,13 @@ namespace WebChatEIU.Services;
 internal static class FirebaseBearerSession
 {
     private static readonly object AuthUnavailable = new();
+    private static readonly object OutsideDemo = new();
     internal static readonly object ValidatedSessionKey = new();
+    internal static readonly object VerifiedEmailKey = new();
 
     internal sealed record Session(string Uid, DateTime AuthenticatedAt, DateTime ExpiresAt);
 
-    internal readonly record struct AccountStatus(DateTime? ValidAfter, bool Unavailable = false)
+    internal readonly record struct AccountStatus(DateTime? ValidAfter, bool Unavailable = false, bool EmailVerified = false)
     {
         public bool Allows(Session session) =>
             ValidAfter is DateTime cutoff && session.AuthenticatedAt >= cutoff;
@@ -35,6 +37,13 @@ internal static class FirebaseBearerSession
         }
 
         var session = new Session(uid, DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime, token.ValidTo);
+        if (context.HttpContext.RequestServices.GetService<CloudDemoAccounts>() is { Enabled: true } demo &&
+            (!token.TryGetPayloadValue<string>("email", out var email) || !demo.Allows(email)))
+        {
+            context.HttpContext.Items[OutsideDemo] = demo.RestrictsToDemoAccounts ? "outside_demo" : "eiu_required";
+            context.Fail("Account is outside the real Firebase demo.");
+            return;
+        }
         if (context.HttpContext.Request.Path.StartsWithSegments(FirebaseChatHub.Route) &&
             session.ExpiresAt <= DateTime.UtcNow)
         {
@@ -56,6 +65,7 @@ internal static class FirebaseBearerSession
         else
         {
             context.HttpContext.Items[ValidatedSessionKey] = session;
+            context.HttpContext.Items[VerifiedEmailKey] = status.EmailVerified;
         }
     }
 
@@ -67,7 +77,7 @@ internal static class FirebaseBearerSession
         try
         {
             var user = await auth.GetUserAsync(uid, timeout.Token);
-            return user.Disabled ? default : new(user.TokensValidAfterTimestamp);
+            return user.Disabled ? default : new(user.TokensValidAfterTimestamp, EmailVerified: user.EmailVerified);
         }
         catch (FirebaseAuthException ex) when (ex.AuthErrorCode == AuthErrorCode.UserNotFound)
         {
@@ -80,15 +90,19 @@ internal static class FirebaseBearerSession
         }
     }
 
-    public static Task ChallengeAsync(JwtBearerChallengeContext context)
+    public static async Task ChallengeAsync(JwtBearerChallengeContext context)
     {
         if (context.HttpContext.Items.ContainsKey(AuthUnavailable))
         {
             context.HandleResponse();
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
         }
-
-        return Task.CompletedTask;
+        else if (context.HttpContext.Items.TryGetValue(OutsideDemo, out var exclusion))
+        {
+            context.HandleResponse();
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsJsonAsync(new { code = exclusion }, context.HttpContext.RequestAborted);
+        }
     }
 
     private static bool TryGetAuthTimeSeconds(object value, out long seconds)

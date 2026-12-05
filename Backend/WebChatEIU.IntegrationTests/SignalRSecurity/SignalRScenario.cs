@@ -18,7 +18,7 @@ internal sealed class SignalRScenario : IAsyncDisposable
 
     public SignalRScenario() => Host = new HttpSecurityHost(Data);
 
-    public Task StartAsync() => Host.StartAsync(useKestrel: true);
+    public Task StartAsync(int port = 0) => Host.StartAsync(useKestrel: true, port: port);
 
     public async Task<string> CreateRoomAsync(string first, string second)
     {
@@ -188,4 +188,4 @@ internal sealed class SignalRPeer
     }
 }
 
-internal sealed record RoomMessage(string MessageId, string SenderRole, string Content, DateTime CreatedAt);
+internal sealed record RoomMessage(string MessageId, string SenderRole, string Content, DateTime CreatedAt, string? RoomId = null);

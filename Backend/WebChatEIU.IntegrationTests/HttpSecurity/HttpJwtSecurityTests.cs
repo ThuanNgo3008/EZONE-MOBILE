@@ -33,6 +33,8 @@ public sealed class HttpJwtSecurityTests
     [InlineData("POST", "/api/firebase-match-reservations/fixture/ready")]
     [InlineData("POST", Rooms + "fixture/unmatch")]
     [InlineData("POST", Rooms + "fixture/reports")]
+    [InlineData("GET", Rooms + "reports/mine")]
+    [InlineData("GET", "/api/firebase-moderation/appeals")]
     public async Task ProtectedEndpoints_ChallengeAnonymousRequests(string method, string path)
     {
         await using var data = new AuthWorkflowTestData();
@@ -41,6 +43,67 @@ public sealed class HttpJwtSecurityTests
         using var response = await host.SendAsync(new HttpMethod(method), path);
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Contains(response.Headers.WwwAuthenticate, value => value.Scheme == "Bearer");
+    }
+
+    [Fact]
+    public async Task ReportAndAppealHistory_IsAccountScopedAndDoesNotProjectPrivateReviewData()
+    {
+        await using var data = new AuthWorkflowTestData();
+        await using var host = new HttpSecurityHost(data);
+        await host.StartAsync();
+        var (a, ua) = await host.SignInAsync();
+        var (b, ub) = await host.SignInAsync();
+        var at = host.Sign(ua);
+        var bt = host.Sign(ub);
+        var chat = new FirebaseChatRoomService(data.Database);
+        var reports = data.Database.Collection("reports");
+        var keys = new List<string>();
+        foreach (var reason in new[] { "privacy", "scam" })
+        {
+            var room = await chat.CreateRoomAsync(a, b, "Anonymous Fox", "Anonymous Panda");
+            using var response = await host.SendAsync(HttpMethod.Post, Rooms + room.RoomId + "/reports", at,
+                new { reportType = "User", reason, description = "Private submitted evidence" });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var report = await response.Content.ReadFromJsonAsync<JsonElement>();
+            keys.Add(report.GetProperty("reportId").GetString()!);
+        }
+        await reports.Document(keys[0]).UpdateAsync(new Dictionary<string, object>
+        {
+            ["Status"] = "Credible", ["ReviewedBy"] = "private-reviewer"
+        });
+        const string listing = Rooms + "reports/mine";
+        async Task<JsonElement> Get(string path, string token)
+        {
+            using var result = await host.SendAsync(HttpMethod.Get, path, token);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            Assert.True(result.Headers.CacheControl?.NoStore);
+            return await result.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        var first = await Get(listing + "?pageSize=1", at);
+        var cursor = first.GetProperty("nextCursor").GetString()!;
+        var items = first.GetProperty("reports").EnumerateArray().Concat(
+            (await Get(listing + "?pageSize=1&cursor=" + cursor, at)).GetProperty("reports").EnumerateArray()).ToArray();
+        Assert.Equal(keys.Order(), items.Select(item => item.GetProperty("reportId").GetString()!).Order());
+        Assert.Contains(items, item => item.GetProperty("status").GetString() == "Reviewed");
+        Assert.Contains(items, item => item.GetProperty("status").GetString() == "Received");
+        foreach (var item in items)
+            Assert.Equal(new[] { "createdAt", "reason", "reportId", "status" }, item.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Empty((await Get(listing, bt)).GetProperty("reports").EnumerateArray());
+        Assert.Empty((await Get(listing + "?cursor=" + cursor, bt)).GetProperty("reports").EnumerateArray());
+        using var malformed = await host.SendAsync(HttpMethod.Get, listing + "?cursor=invalid", at);
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+
+        var appeal = data.Database.Collection("moderationCases").Document();
+        await appeal.SetAsync(new Dictionary<string, object>
+        {
+            ["UserId"] = a, ["AppealStatus"] = "Pending", ["AppealedAt"] = Timestamp.GetCurrentTimestamp(),
+            ["AppealReason"] = "Private reason", ["Content"] = "Private moderation evidence"
+        });
+        var mine = Assert.Single((await Get("/api/firebase-moderation/appeals", at)).GetProperty("appeals").EnumerateArray());
+        Assert.Equal("Pending", mine.GetProperty("status").GetString());
+        Assert.Equal(new[] { "kind", "reference", "status", "submittedAt" }, mine.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Empty((await Get("/api/firebase-moderation/appeals", bt)).GetProperty("appeals").EnumerateArray());
+        await appeal.DeleteAsync();
     }
 
     [Theory]
@@ -102,7 +165,7 @@ public sealed class HttpJwtSecurityTests
     [Theory]
     [InlineData("Deleted", HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized)]
     [InlineData("Disabled", HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized)]
-    [InlineData("Unverified", HttpStatusCode.OK, HttpStatusCode.Forbidden)]
+    [InlineData("Unverified", HttpStatusCode.Forbidden, HttpStatusCode.Forbidden)]
     public async Task AccountEligibility_IsEnforcedBySessionAndMatchingAfterBearerAuthentication(
         string state, HttpStatusCode identityStatus, HttpStatusCode sessionStatus)
     {
@@ -117,7 +180,7 @@ public sealed class HttpJwtSecurityTests
         await ExpectAsync(host, HttpMethod.Get, Identity, identityStatus, token);
         await ExpectAsync(host, HttpMethod.Get, Session, sessionStatus, token);
         await ExpectAsync(host, HttpMethod.Post, Find,
-            state == "Unverified" ? HttpStatusCode.Conflict : HttpStatusCode.Unauthorized, token);
+            state == "Unverified" ? HttpStatusCode.Forbidden : HttpStatusCode.Unauthorized, token);
         Assert.False((await data.Database.Collection("randomMatchQueue").Document(uid).GetSnapshotAsync()).Exists);
     }
 
@@ -152,7 +215,7 @@ public sealed class HttpJwtSecurityTests
     }
 
     [Fact]
-    public async Task AnonymousAuthEndpoints_ReachModelValidationAndResendRateLimiter()
+    public async Task Registration_ReachesModelValidation_AndLegacyResendIsRemoved()
     {
         await using var data = new AuthWorkflowTestData();
         await using var host = new HttpSecurityHost(data);
@@ -161,10 +224,8 @@ public sealed class HttpJwtSecurityTests
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         Assert.Equal("application/problem+json", invalid.Content.Headers.ContentType?.MediaType);
         var email = AuthWorkflowTestData.Registration().Email;
-        for (var attempt = 0; attempt < 3; attempt++)
-            await ExpectAsync(host, HttpMethod.Post, "/api/firebase-auth/resend-verification", HttpStatusCode.OK, body: new { email });
-        await ExpectAsync(host, HttpMethod.Post, "/api/firebase-auth/resend-verification", HttpStatusCode.TooManyRequests, body: new { email });
-        Assert.Empty(data.Email.Attempts);
+        await ExpectAsync(host, HttpMethod.Post, "/api/firebase-auth/resend-verification",
+            HttpStatusCode.NotFound, body: new { email });
     }
 
     [Fact]
@@ -198,8 +259,15 @@ public sealed class HttpJwtSecurityTests
             Assert.Equal("Active", (await service.GetRoomByIdAsync(room.RoomId))!.Status);
             Assert.Empty((await data.Database.Collection("reports").WhereEqualTo("RoomId", room.RoomId).GetSnapshotAsync()).Documents);
             await ExpectAsync(host, HttpMethod.Post, path + "/reports", HttpStatusCode.BadRequest, member, new { });
-            await ExpectAsync(host, HttpMethod.Post, path + "/reports", HttpStatusCode.OK, member, Report);
-            await ExpectAsync(host, HttpMethod.Post, path + "/reports", HttpStatusCode.Conflict, member, Report);
+            using var firstReport=await host.SendAsync(HttpMethod.Post,path+"/reports",member,Report);
+            using var retriedReport=await host.SendAsync(HttpMethod.Post,path+"/reports",member,Report);
+            Assert.Equal(HttpStatusCode.OK,firstReport.StatusCode);
+            Assert.Equal(HttpStatusCode.OK,retriedReport.StatusCode);
+            // The finalized policy makes identical incident retries idempotent even after closure.
+            Assert.Equal(await firstReport.Content.ReadAsStringAsync(),await retriedReport.Content.ReadAsStringAsync());
+            var onlyReport=Assert.Single((await data.Database.Collection("reports").WhereEqualTo("RoomId",room.RoomId).GetSnapshotAsync()).Documents);
+            Assert.Single((await onlyReport.Reference.Collection("evidence").GetSnapshotAsync()).Documents);
+            Assert.Equal("Closed",(await service.GetRoomByIdAsync(room.RoomId))!.Status);
 
             await data.Auth.UpdateUserAsync(new UserRecordArgs { Uid = memberId, Disabled = true });
             using var disabledHistory = await host.SendAsync(HttpMethod.Get, Messages + room.RoomId, member);
@@ -349,9 +417,8 @@ public sealed class HttpJwtSecurityTests
         var token = host.Sign(unsigned);
         await ExpectAsync(host, HttpMethod.Post, Sync, HttpStatusCode.BadRequest, token);
         var user = await data.Auth.GetUserAsync(uid);
-        await ExpectAsync(host, HttpMethod.Post, "/api/firebase-auth/resend-verification", HttpStatusCode.OK,
-            body: new { email = user.Email });
-        await data.VerifyEmailAsync(Assert.Single(data.Email.Attempts));
+        var link = await data.SendVerificationAsync(uid, unsigned);
+        await data.VerifyEmailAsync(link, user.Email);
         await ExpectAsync(host, HttpMethod.Post, Sync, HttpStatusCode.OK, token);
     }
 

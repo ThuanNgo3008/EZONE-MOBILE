@@ -71,6 +71,19 @@ def enableProguardInReleaseBuilds = false
  * this variant is about 6MiB larger per architecture than default.
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
+def realFirebaseUrl = providers.gradleProperty("EZoneBackendUrl").orElse("").get()
+def localFirebaseHttps = providers.gradleProperty("EZoneLocalFirebaseHttps").orElse("false").get() == "true"
+def localFirebaseTrustResources = layout.buildDirectory.dir("ezone-cloud-demo-tls").get().asFile
+def localFirebaseCaFile = new File(localFirebaseTrustResources, "raw/ezone_cloud_demo_ca.pem")
+def firebaseConfigFile = file("src/realFirebase/google-services.json")
+def firebaseConfig = firebaseConfigFile.exists() ? new groovy.json.JsonSlurper().parse(firebaseConfigFile) : [:]
+def firebaseClient = firebaseConfig.client?.find {
+    it.client_info?.android_client_info?.package_name == "com.mobile_frontend.firebaseqa"
+}
+def realFirebaseKey = firebaseClient?.api_key?.find { it.current_key }?.current_key ?: ""
+def realFirebaseProject = firebaseConfig.project_info?.project_id ?: ""
+def realFirebaseAppId = firebaseClient?.client_info?.mobilesdk_app_id ?: ""
+def realFirebaseSender = firebaseConfig.project_info?.project_number?.toString() ?: ""
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -93,6 +106,11 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        buildConfigField "boolean", "EZONE_LOCAL_DEMO", "false"
+        buildConfigField "boolean", "EZONE_FIREBASE_LOCAL_HTTPS", "false"
+        buildConfigField "String", "EZONE_BACKEND", '""'
+        buildConfigField "String", "EZONE_FIREBASE_KEY", '""'
+        buildConfigField "String", "EZONE_FIREBASE_PROJECT", '""'
     }
     signingConfigs {
         debug {
@@ -102,7 +120,40 @@ android {
             keyPassword 'android'
         }
     }
+    buildFeatures { buildConfig true }
     buildTypes {
+        localDemo {
+            initWith release
+            applicationIdSuffix ".localdemo"
+            resValue "string", "app_name", "EZone Local Demo"
+            signingConfig signingConfigs.debug
+            debuggable false
+            matchingFallbacks = ["release"]
+            manifestPlaceholders = [usesCleartextTraffic: "true"]
+            buildConfigField "boolean", "EZONE_LOCAL_DEMO", "true"
+        }
+        realFirebase {
+            initWith release
+            applicationIdSuffix ".firebaseqa"
+            resValue "string", "app_name", "EZone Firebase QA"
+            signingConfig signingConfigs.debug
+            debuggable localFirebaseHttps
+            matchingFallbacks = localFirebaseHttps ? ["debug", "release"] : ["release"]
+            manifestPlaceholders = [
+                usesCleartextTraffic: "false",
+                firebaseNetworkSecurityConfig: localFirebaseHttps
+                    ? "@xml/ezone_cloud_demo_network" : "@xml/ezone_firebase_network"
+            ]
+            buildConfigField "boolean", "EZONE_FIREBASE_LOCAL_HTTPS", localFirebaseHttps.toString()
+            buildConfigField "String", "EZONE_BACKEND", groovy.json.JsonOutput.toJson(realFirebaseUrl)
+            buildConfigField "String", "EZONE_FIREBASE_KEY", groovy.json.JsonOutput.toJson(realFirebaseKey)
+            buildConfigField "String", "EZONE_FIREBASE_PROJECT", groovy.json.JsonOutput.toJson(realFirebaseProject)
+            // Names consumed by FirebaseOptions.fromResource and FirebaseInitProvider.
+            resValue "string", "google_app_id", realFirebaseAppId
+            resValue "string", "google_api_key", realFirebaseKey
+            resValue "string", "gcm_defaultSenderId", realFirebaseSender
+            resValue "string", "project_id", realFirebaseProject
+        }
         debug {
             signingConfig signingConfigs.debug
         }
@@ -114,9 +165,74 @@ android {
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
     }
+    sourceSets {
+        ["debug", "release", "localDemo"].each { getByName(it).java.srcDir("src/noFirebase/java") }
+        if (localFirebaseHttps) {
+            realFirebase.res.srcDirs("src/realFirebaseLocalTls/res", localFirebaseTrustResources)
+        }
+    }
+}
+
+tasks.matching { it.name == "generateRealFirebaseBuildConfig" }.configureEach {
+    doFirst {
+        if (realFirebaseProject != "ezone-afa80" ||
+            !(realFirebaseSender ==~ /\d+/) ||
+            !realFirebaseAppId.startsWith("1:${realFirebaseSender}:android:") ||
+            !(realFirebaseKey ==~ /AIza[A-Za-z0-9_-]{35}/)) {
+            throw new GradleException("Real Firebase QA requires app/src/realFirebase/google-services.json for com.mobile_frontend.firebaseqa in ezone-afa80.")
+        }
+    }
+}
+
+// Allow compilation and SDK compatibility checks before hosting is available.
+// APK and AAB packaging still require the same verified HTTPS configuration.
+def verifyRealFirebaseBackendOrigin = tasks.register("verifyRealFirebaseBackendOrigin") {
+    doLast {
+        if (localFirebaseHttps) {
+            if (realFirebaseUrl != "https://localhost:5443" ||
+                !localFirebaseCaFile.isFile() ||
+                !(localFirebaseCaFile.getText("UTF-8").trim() ==~ /(?s)-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+\/=\r\n]+-----END CERTIFICATE-----/)) {
+                throw new GradleException("The local Firebase demo must use its generated public CA and https://localhost:5443. Run Start-RealFirebaseDemo.ps1.")
+            }
+            return
+        }
+        URI origin
+        try {
+            origin = new URI(realFirebaseUrl)
+        } catch (URISyntaxException ignored) {
+            throw new GradleException("EZoneBackendUrl must be an approved public HTTPS origin.")
+        }
+        if (
+            origin.scheme != "https" || !origin.host ||
+            !(origin.host ==~ /(?i)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/) ||
+            origin.host ==~ /(?i).+\.(localhost|local)/ ||
+            origin.userInfo != null || origin.query != null || origin.fragment != null ||
+            !(origin.path in ["", "/"])) {
+            throw new GradleException("Set EZoneBackendUrl to the approved public HTTPS ASP.NET Core origin before packaging realFirebase.")
+        }
+    }
+}
+
+tasks.matching {
+    it.name in ["packageRealFirebase", "packageRealFirebaseBundle", "bundleRealFirebase"]
+}.configureEach {
+    dependsOn(verifyRealFirebaseBackendOrigin)
+}
+tasks.matching { it.name in ["packageRealFirebaseBundle", "bundleRealFirebase"] }.configureEach {
+    doFirst {
+        if (localFirebaseHttps) throw new GradleException("Local Firebase TLS is for emulator APKs only.")
+    }
 }
 
 dependencies {
+    // AGP configures the shared CMake tasks for all build types, including
+    // Firebase QA. Leave local/offline APKs independent of Google's Maven repo
+    // when the Firebase variant is unconfigured.
+    if (firebaseConfigFile.exists()) {
+        realFirebaseImplementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+        realFirebaseImplementation("com.google.firebase:firebase-messaging")
+        realFirebaseImplementation("com.google.firebase:firebase-perf")
+    }
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 

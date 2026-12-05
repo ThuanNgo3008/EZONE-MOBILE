@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="character animal owl" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Owl artwork concept" focusable="false">
+  <ellipse fill="#32215f" opacity=".07" cx="60" cy="107" rx="32" ry="5"/>
+  <path fill="#9274f4" stroke="#6546c4" stroke-width="2" stroke-linejoin="round" d="M21 64c-3-18-2-32 2-44l19 13q18-6 36 0l19-13c4 12 5 26 2 44-3 26-20 38-39 38S24 90 21 64Z"/>
+  <ellipse fill="#fffaf6" stroke="#6546c4" stroke-width="2" cx="42" cy="59" rx="21" ry="23"/><ellipse fill="#fffaf6" stroke="#6546c4" stroke-width="2" cx="78" cy="59" rx="21" ry="23"/>
+  <g class="animal-eyes" fill="none" stroke="#32215f" stroke-linecap="round" stroke-width="4"><path d="M42 57v5M78 57v5"/></g>
+  <path fill="#6546c4" d="m55 76 10 0-5 8Z"/>
+  <path class="smile" d="M50 85q10 9 20 0" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+  <path class="thinking-mouth" display="none" d="M54 88h12" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+</svg>

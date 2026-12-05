@@ -3,6 +3,7 @@ using WebChatEIU.Models.Firestore;
 using System.Globalization;
 using System.Text;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace WebChatEIU.Services
 {
@@ -13,11 +14,18 @@ namespace WebChatEIU.Services
         private readonly CollectionReference _rooms;
 
         private readonly FirestoreDb _firestoreDb;
+        private readonly bool _activityOrder;
+        private readonly bool _cloudDemo;
+        private readonly IMemoryCache? _inboxPages;
+        private sealed record DemoInboxKey(string UserId);
 
-        public FirebaseChatRoomService(FirestoreDb firestoreDb)
+        public FirebaseChatRoomService(FirestoreDb firestoreDb, IConfiguration? configuration = null, IMemoryCache? inboxPages = null)
         {
             _rooms = firestoreDb.Collection(CollectionName);
             _firestoreDb = firestoreDb;
+            _activityOrder = configuration?.GetValue<bool>("ConversationInbox:UseActivityOrder") == true;
+            _cloudDemo = configuration?.GetValue<bool>("CloudDemo:Enabled") == true;
+            _inboxPages = inboxPages;
         }
 
 
@@ -52,6 +60,7 @@ namespace WebChatEIU.Services
                 AffinityScore = 0,
                 BecamePersistentAt = now,
                 CreatedAt = now,
+                InboxAt = now,
                 UpdatedAt = now
             };
 
@@ -89,16 +98,19 @@ namespace WebChatEIU.Services
             if (string.IsNullOrWhiteSpace(userId) || pageSize is < 1 or > 50)
                 throw new ArgumentException("Invalid room listing parameters.");
 
+            if (_cloudDemo)
+                return await ListCloudDemoRoomsAsync(userId, pageSize, cursor, cancellationToken);
+
             var query = _rooms.Where(Filter.Or(
                     Filter.EqualTo("User1Id", userId),
                     Filter.EqualTo("User2Id", userId)))
-                .OrderByDescending("CreatedAt")
+                .OrderByDescending(_activityOrder ? "InboxAt" : "CreatedAt")
                 .OrderByDescending(FieldPath.DocumentId)
                 .Limit(pageSize + 1);
 
             if (cursor is not null)
             {
-                var (createdAt, roomId) = DecodeListCursor(cursor);
+                var (createdAt, roomId) = DecodeListCursor(cursor, _activityOrder);
                 query = query.StartAfter(createdAt, _rooms.Document(roomId));
             }
 
@@ -114,11 +126,57 @@ namespace WebChatEIU.Services
                 return (rooms, null);
 
             var last = rooms[^1];
-            var position = last.CreatedAt.ToDateTime().Ticks.ToString(CultureInfo.InvariantCulture) + ":" + last.RoomId;
+            var orderAt = _activityOrder
+                ? last.InboxAt ?? throw new InvalidOperationException("Inbox migration is incomplete.")
+                : last.CreatedAt;
+            var position = (_activityOrder ? "a:" : "") +
+                orderAt.ToDateTime().Ticks.ToString(CultureInfo.InvariantCulture) + ":" + last.RoomId;
             return (rooms, WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(position)));
         }
 
-        private static (Timestamp CreatedAt, string RoomId) DecodeListCursor(string cursor)
+        private async Task<(IReadOnlyList<FirebaseChatRoom> Rooms, string? NextCursor)> ListCloudDemoRoomsAsync(
+            string userId, int pageSize, string? cursor, CancellationToken cancellationToken)
+        {
+            // The two approved QA users have a small inbox. Read only their rooms
+            // via existing single-field indexes and retain an activity cursor.
+            const int maximumRooms = 100;
+            var after = cursor is null ? ((Timestamp At, string RoomId)?)null : DecodeListCursor(cursor, true);
+            var key = new DemoInboxKey(userId);
+            FirebaseChatRoom[]? rooms = null;
+            // The first page is always fresh for unread counts and realtime
+            // sorting. Only immediate next-page requests reuse its snapshot.
+            if (after is not null && _inboxPages is not null)
+                _inboxPages.TryGetValue(key, out rooms);
+            if (rooms is null)
+            {
+                var bothRoles = await Task.WhenAll(new[] { "User1Id", "User2Id" }.Select(field =>
+                    _rooms.WhereEqualTo(field, userId).Limit(maximumRooms + 1).GetSnapshotAsync(cancellationToken)));
+                rooms = bothRoles.SelectMany(result => result.Documents).DistinctBy(document => document.Id)
+                    .Select(document =>
+                    {
+                        var room = document.ConvertTo<FirebaseChatRoom>();
+                        if (!document.ContainsField("UpdatedAt")) room.UpdatedAt = room.CreatedAt;
+                        return room;
+                    }).ToArray();
+                if (rooms.Length > maximumRooms)
+                    throw new ArgumentException("Use dedicated demo accounts with small inboxes.");
+                _inboxPages?.Set(key, rooms, TimeSpan.FromSeconds(10));
+            }
+            static Timestamp OrderAt(FirebaseChatRoom room) => room.InboxAt ?? room.LastMessageAt ?? room.CreatedAt;
+            var page = rooms.Where(room => after is not { } position ||
+                    OrderAt(room).CompareTo(position.At) < 0 ||
+                    OrderAt(room).CompareTo(position.At) == 0 &&
+                    StringComparer.Ordinal.Compare(room.RoomId, position.RoomId) < 0)
+                .OrderByDescending(OrderAt)
+                .ThenByDescending(room => room.RoomId, StringComparer.Ordinal)
+                .Take(pageSize + 1).ToArray();
+            if (page.Length <= pageSize) return (page, null);
+            var last = page[pageSize - 1];
+            var next = "a:" + OrderAt(last).ToDateTime().Ticks.ToString(CultureInfo.InvariantCulture) + ":" + last.RoomId;
+            return (page[..pageSize], WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(next)));
+        }
+
+        private static (Timestamp CreatedAt, string RoomId) DecodeListCursor(string cursor, bool activityOrder)
         {
             if (cursor.Length is 0 or > 2048 ||
                 cursor.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
@@ -134,6 +192,9 @@ namespace WebChatEIU.Services
                 throw new ArgumentException("Invalid room cursor.");
             }
 
+            if (position.StartsWith("a:", StringComparison.Ordinal) != activityOrder)
+                throw new ArgumentException("Room listing changed. Reload from the beginning.");
+            if (activityOrder) position = position[2..];
             var parts = position.Split(':', 2);
             if (parts.Length != 2 ||
                 !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||

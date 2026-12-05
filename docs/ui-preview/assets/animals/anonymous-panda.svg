@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="character animal panda" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Anonymous Panda" focusable="false">
+  <ellipse fill="#32215f" opacity=".07" cx="60" cy="107" rx="32" ry="5"/>
+  <circle class="panda-dark" fill="#51446d" cx="28" cy="30" r="16"/>
+  <circle class="panda-dark" fill="#51446d" cx="92" cy="30" r="16"/>
+  <path fill="#fff" stroke="#6546c4" stroke-width="2" d="M19 62c0-23 16-38 41-38s41 15 41 38c0 28-19 41-41 41S19 90 19 62Z"/>
+  <ellipse class="panda-dark" fill="#51446d" cx="42" cy="59" rx="13" ry="16" transform="rotate(22 42 59)"/>
+  <ellipse class="panda-dark" fill="#51446d" cx="78" cy="59" rx="13" ry="16" transform="rotate(-22 78 59)"/>
+  <g class="animal-eyes" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="4"><path d="M42 57v5M78 57v5"/></g>
+  <path fill="#32215f" d="M54 76q6-5 12 0l-6 6Z"/>
+  <path class="smile" d="M50 85q10 9 20 0" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+  <path class="thinking-mouth" display="none" d="M54 88h12" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+</svg>

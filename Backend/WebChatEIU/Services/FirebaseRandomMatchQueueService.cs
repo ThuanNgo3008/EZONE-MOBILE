@@ -14,8 +14,39 @@ namespace WebChatEIU.Services
             _eligibility = eligibility;
         }
 
-        public async Task<string> JoinQueueAsync(string userId)
+        public async Task<object> DescribeAsync(string uid, (string Status, string? ReservationId) result,
+            CancellationToken cancellationToken)
         {
+            string? ownAnimal = null, partnerAnimal = null;
+            if (result is { Status: "Reserved", ReservationId: { } id })
+            {
+                var doc = await _firestoreDb.Collection("matchReservations").Document(id).GetSnapshotAsync(cancellationToken);
+                if (doc.Exists && doc.ConvertTo<FirebaseMatchReservation>() is { Status: "PendingReady" } reservation &&
+                    reservation.ReadyExpiresAt.ToDateTime() > DateTime.UtcNow &&
+                    (reservation.User1Id == uid || reservation.User2Id == uid))
+                {
+                    var userOne = reservation.User1Id == uid;
+                    ownAnimal = AnonymousAnimals.ForRole(userOne ? reservation.User1Animal : reservation.User2Animal, userOne);
+                    partnerAnimal = AnonymousAnimals.ForRole(userOne ? reservation.User2Animal : reservation.User1Animal, !userOne);
+                }
+            }
+            else if (result.Status == "Waiting")
+            {
+                var profile = await _firestoreDb.Collection("users").Document(uid).GetSnapshotAsync(cancellationToken);
+                if (profile.Exists) ownAnimal = AnonymousAnimals.Selected(profile);
+            }
+            return new { result.Status, result.ReservationId, OwnAnimal = ownAnimal, PartnerAnimal = partnerAnimal };
+        }
+
+        public async Task<string> JoinQueueAsync(string userId, SmartMatchPreferences? preferences = null)
+            => (await JoinQueueCoreAsync(userId, preferences)).Status;
+
+        public Task<(string Status, string Ticket, string? ReservationId)> JoinSmartQueueAsync(string userId, SmartMatchPreferences preferences)
+            => JoinQueueCoreAsync(userId, preferences);
+
+        private async Task<(string Status, string Ticket, string? ReservationId)> JoinQueueCoreAsync(string userId, SmartMatchPreferences? preferences)
+        {
+            preferences = preferences?.Validate();
             if (string.IsNullOrWhiteSpace(userId) ||
                 userId.Contains('/'))
             {
@@ -47,6 +78,8 @@ namespace WebChatEIU.Services
 
                     var sessionSnapshot = await transaction
                         .GetSnapshotAsync(sessionReference);
+                    if (await FirebaseAccessPolicy.RestrictedAsync(transaction, _firestoreDb, userId))
+                        throw new ModerationRejectedException("chat_restricted");
 
                     if (!userSnapshot.Exists)
                     {
@@ -73,9 +106,16 @@ namespace WebChatEIU.Services
                         ? queueSnapshot.ConvertTo<FirebaseRandomMatchQueueEntry>()
                         : null;
 
+                    var mode = preferences is null ? "Random" : "Smart";
                     bool isBusy = session != null &&
                         session.Status == "PendingReady" &&
                         session.ExpiresAt.ToDateTime() > now;
+
+                    if (queue is not null && (queue.Status == "Waiting" ||
+                        (queue.Status == "Reserved" && isBusy)) &&
+                        (queue.MatchMode != mode || (mode == "Smart" &&
+                         (queue.SmartPurpose != preferences!.Purpose || !queue.SmartInterests.SequenceEqual(preferences.Interests)))))
+                        throw new InvalidOperationException("Cancel the current search before changing preferences or mode.");
 
                     if (isBusy)
                     {
@@ -84,7 +124,7 @@ namespace WebChatEIU.Services
                             queue.Status == "Reserved" &&
                             queue.ReservationId == session.ReservationId)
                         {
-                            return "Reserved";
+                            return ("Reserved", queue.Ticket, queue.ReservationId);
                         }
 
                         throw new InvalidOperationException(
@@ -101,7 +141,7 @@ namespace WebChatEIU.Services
                                 ["UpdatedAt"] = timestamp
                             });
 
-                        return "Waiting";
+                        return ("Waiting", queue.Ticket, (string?)null);
                     }
 
                     var entry = new FirebaseRandomMatchQueueEntry
@@ -111,12 +151,16 @@ namespace WebChatEIU.Services
                         ReservationId = null,
                         JoinedAt = timestamp,
                         UpdatedAt = timestamp,
-                        LastSeenAt = timestamp
+                        LastSeenAt = timestamp,
+                        MatchMode = mode,
+                        Ticket = Guid.NewGuid().ToString("N"),
+                        SmartPurpose = preferences?.Purpose,
+                        SmartInterests = preferences?.Interests.ToList() ?? new()
                     };
 
                     transaction.Set(queueReference, entry);
 
-                    return "Waiting";
+                    return ("Waiting", entry.Ticket, (string?)null);
                 });
         }
 
@@ -132,6 +176,17 @@ namespace WebChatEIU.Services
             }
 
             const int pageSize = 20;
+
+            if (_eligibility.IsCloudDemo)
+            {
+                var peer = await _eligibility.FindDemoPeerAsync(userId);
+                if (peer is not null)
+                {
+                    var snapshot = await _firestoreDb.Collection("randomMatchQueue").Document(peer).GetSnapshotAsync();
+                    if (snapshot.Exists && IsWaitingRandom(snapshot)) yield return peer;
+                }
+                yield break;
+            }
 
             Query query = _firestoreDb
                 .Collection("randomMatchQueue")
@@ -150,7 +205,7 @@ namespace WebChatEIU.Services
 
                 foreach (var document in snapshot.Documents)
                 {
-                    if (document.Id != userId)
+                    if (document.Id != userId && IsWaitingRandom(document))
                     {
                         yield return document.Id;
                     }
@@ -168,7 +223,9 @@ namespace WebChatEIU.Services
             }
         }
 
-
+        private static bool IsWaitingRandom(DocumentSnapshot snapshot) =>
+            snapshot.ConvertTo<FirebaseRandomMatchQueueEntry>() is { MatchMode: "Random", Status: "Waiting" } candidate &&
+            candidate.LastSeenAt.ToDateTime() >= DateTime.UtcNow.AddSeconds(-60);
 
         public async Task<string?> TryReserveCandidateAsync(
             string userId,
@@ -189,7 +246,14 @@ namespace WebChatEIU.Services
             return await TryReserveForEligibleRequesterAsync(userId, candidateId);
         }
 
-        private async Task<string?> TryReserveForEligibleRequesterAsync(string userId, string candidateId)
+        public async Task<string?> TryReserveSmartCandidateAsync(string userId, string candidateId, string ticket, string candidateTicket)
+        {
+            if (!await _eligibility.IsAuthEligibleAsync(userId)) return null;
+            return await TryReserveForEligibleRequesterAsync(userId, candidateId, "Smart", ticket, candidateTicket);
+        }
+
+        private async Task<string?> TryReserveForEligibleRequesterAsync(string userId, string candidateId,
+            string mode = "Random", string? ticket = null, string? candidateTicket = null)
         {
             if (!await _eligibility.IsAuthEligibleAsync(candidateId))
                 return null;
@@ -221,7 +285,13 @@ namespace WebChatEIU.Services
             return await _firestoreDb.RunTransactionAsync<string?>(
                 async transaction =>
                 {
-                    // Đọc toàn bộ dữ liệu trước khi ghi.
+                    // Fail cheap on an already-matched pair. Eligibility and
+                    // every reservation write still use this same transaction.
+                    if (await FirebaseAccessPolicy.RestrictedAsync(transaction, _firestoreDb, userId))
+                        throw new ModerationRejectedException("chat_restricted");
+                    if ((await transaction.GetSnapshotAsync(historyReference)).Exists)
+                        return null;
+
                     var user1Snapshot = await transaction
                         .GetSnapshotAsync(user1Reference);
 
@@ -240,14 +310,12 @@ namespace WebChatEIU.Services
                     var session2Snapshot = await transaction
                         .GetSnapshotAsync(session2Reference);
 
-                    var historySnapshot = await transaction
-                        .GetSnapshotAsync(historyReference);
+                    if (await FirebaseAccessPolicy.RestrictedAsync(transaction, _firestoreDb, candidateId)) return null;
 
                     if (!user1Snapshot.Exists ||
                         !user2Snapshot.Exists ||
                         !queue1Snapshot.Exists ||
-                        !queue2Snapshot.Exists ||
-                        historySnapshot.Exists)
+                        !queue2Snapshot.Exists)
                     {
                         return null;
                     }
@@ -268,7 +336,9 @@ namespace WebChatEIU.Services
                         .ConvertTo<FirebaseRandomMatchQueueEntry>();
 
                     if (queue1.Status != "Waiting" ||
-                        queue2.Status != "Waiting")
+                        queue2.Status != "Waiting" || queue1.MatchMode != mode || queue2.MatchMode != mode ||
+                        (mode == "Smart" && (string.IsNullOrEmpty(ticket) || string.IsNullOrEmpty(candidateTicket) ||
+                          queue1.Ticket != ticket || queue2.Ticket != candidateTicket)))
                     {
                         return null;
                     }
@@ -317,10 +387,13 @@ namespace WebChatEIU.Services
 
                     var reservation = new FirebaseMatchReservation
                     {
+                        User1Animal = AnonymousAnimals.ForRole(AnonymousAnimals.Selected(user1Snapshot), true),
+                        User2Animal = AnonymousAnimals.ForRole(AnonymousAnimals.Selected(user2Snapshot), false),
                         ReservationId = reservationReference.Id,
                         User1Id = userId,
                         User2Id = candidateId,
-                        MatchMode = "Random",
+                        MatchMode = mode,
+                        Purpose = mode == "Smart" ? queue1.SmartPurpose : null,
                         User1Ready = false,
                         User2Ready = false,
                         Status = "PendingReady",
@@ -375,9 +448,11 @@ namespace WebChatEIU.Services
             string userId,
             bool joinIfNeeded = true)
         {
-            var queueStatus = joinIfNeeded
-                ? await JoinQueueAsync(userId)
-                : (await HeartbeatAsync(userId)).Status;
+            var initial = joinIfNeeded
+                ? await JoinQueueCoreAsync(userId, null)
+                : await HeartbeatCoreAsync(userId, "Random");
+            var queueStatus = initial.Status;
+            if (queueStatus == "Reserved") return (queueStatus, initial.ReservationId);
 
             if (queueStatus == "NotSearching")
             {
@@ -433,7 +508,14 @@ namespace WebChatEIU.Services
 
 
         public async Task<(string Status, string? ReservationId)> HeartbeatAsync(
-            string userId)
+            string userId, string mode = "Random")
+        {
+            var heartbeat = await HeartbeatCoreAsync(userId, mode);
+            return (heartbeat.Status, heartbeat.ReservationId);
+        }
+
+        internal async Task<(string Status, string Ticket, string? ReservationId)> HeartbeatCoreAsync(
+            string userId, string mode)
         {
             if (string.IsNullOrWhiteSpace(userId) ||
                 userId.Contains('/'))
@@ -450,14 +532,19 @@ namespace WebChatEIU.Services
                 {
                     var snapshot = await transaction
                         .GetSnapshotAsync(queueReference);
+                    if (await FirebaseAccessPolicy.RestrictedAsync(transaction, _firestoreDb, userId))
+                        throw new ModerationRejectedException("chat_restricted");
 
                     if (!snapshot.Exists)
                     {
-                        return ("NotSearching", (string?)null);
+                        return ("NotSearching", "", (string?)null);
                     }
 
                     var queue = snapshot
                         .ConvertTo<FirebaseRandomMatchQueueEntry>();
+
+                    if (queue.MatchMode != mode)
+                        throw new InvalidOperationException("Search mode does not match.");
 
 
                     if (queue.Status == "Reserved")
@@ -472,13 +559,13 @@ namespace WebChatEIU.Services
                                 ["UpdatedAt"] = timestamp
                             });
 
-                        return ("Reserved", queue.ReservationId);
+                        return ("Reserved", queue.Ticket, queue.ReservationId);
                     }
 
 
                     if (queue.Status != "Waiting")
                     {
-                        return ("NotSearching", (string?)null);
+                        return ("NotSearching", queue.Ticket, (string?)null);
                     }
 
                     var now = Timestamp.FromDateTime(DateTime.UtcNow);
@@ -491,13 +578,13 @@ namespace WebChatEIU.Services
                             ["UpdatedAt"] = now
                         });
 
-                    return ("Waiting", (string?)null);
+                    return ("Waiting", queue.Ticket, (string?)null);
                 });
         }
 
 
 
-        public async Task<string> CancelWaitingAsync(string userId)
+        public async Task<string> CancelWaitingAsync(string userId, string mode = "Random")
         {
             if (string.IsNullOrWhiteSpace(userId) ||
                 userId.Contains('/'))
@@ -522,6 +609,9 @@ namespace WebChatEIU.Services
 
                     var queue = queueSnapshot
                         .ConvertTo<FirebaseRandomMatchQueueEntry>();
+
+                    if (queue.MatchMode != mode)
+                        throw new InvalidOperationException("Search mode does not match.");
 
                     if (queue.Status == "Waiting")
                     {

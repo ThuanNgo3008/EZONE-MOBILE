@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>EZone — Lavender connection study</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-palette="lavender">
+  <header class="studio-header">
+    <a class="wordmark" href="./index.html" aria-label="EZone preview home"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 11c6-10 14 10 23-1M4 19c6-10 14 10 23-1"/></svg>EZone<span>Lavender connection study</span></a>
+    <span class="prototype-label">Visual design exploration</span>
+  </header>
+  <main class="studio">
+    <aside class="controls" aria-label="Prototype controls">
+      <div class="demo-notice" role="note"><strong>DEMO / SIMULATED DATA</strong><span>All people, photos, maps and outcomes are fictional. The 30-second countdown is a visual simulation, not a backend deadline. No live services. Reveal, calls, sharing, Edit/Unsend and AI safety are planned capabilities.</span></div>
+      <h1>A connection,<br>at your own pace.</h1>
+      <p class="intro">A little character. A meaningful hello. Explore matching, mutual reveal and everyday conversations in Lavender.</p>
+      <details class="asset-gallery" id="animal-gallery">
+        <summary>Anonymous animal artwork <span id="animal-art-coverage"></span></summary>
+        <label for="animal-choice">Animal artwork<select id="animal-choice"></select></label>
+        <div id="animal-art-preview" class="animal-art-preview"></div>
+        <div id="animal-art-scales" class="animal-art-scales" aria-label="Artwork size examples"></div>
+        <p id="animal-art-info"></p>
+        <label for="animal-expression">Expression<select id="animal-expression"><option value="default">Friendly</option><option value="waiting">Waiting</option></select></label>
+        <a id="animal-art-source" target="_blank" rel="noopener">Open standalone SVG</a>
+          <p class="gallery-note">Fox and Panda are production-assigned. Rabbit, Owl, Cat, Bear, Koala and Deer are future design concepts only. Gallery choices never change room assignments.</p>
+          <details class="animal-family-comparison">
+            <summary>Compare all eight animals</summary>
+            <label for="animal-comparison-size">Comparison size<select id="animal-comparison-size"><option value="36">36 px</option><option value="55" selected>55 px</option><option value="104">104 px</option></select></label>
+            <div id="animal-family-grid" class="animal-family-grid"></div>
+          </details>
+      </details>
+      <div class="experience-picker" role="group" aria-label="Experience">
+        <button data-experience="matching" aria-pressed="true">Matching</button>
+        <button data-experience="reveal" aria-pressed="false">Identity reveal</button>
+        <button data-experience="chat" aria-pressed="false">Chat & safety</button>
+      </div>
+      <label id="sharing-state-wrap" class="scenario-setting" hidden>Sharing demonstration state<select id="sharing-state"></select></label>
+      <button id="advance-time" class="demo-event" hidden>Advance demo time by 5 minutes</button>
+      <label id="mutation-wrap" class="scenario-setting" hidden>Next message action<select id="mutation-outcome"><option value="success">Succeed</option><option value="edit-error">Fail Edit once</option><option value="unsend-error">Fail Unsend once</option></select></label>
+      <nav id="state-list" aria-label="Simulated design states"></nav>
+      <div class="playback"><button id="play" class="studio-primary">Play flow</button><button id="replay">Replay state</button></div>
+      <button id="partner-event" class="demo-event" hidden>Demo partner action</button>
+      <button id="keyboard" class="demo-event" hidden aria-pressed="false">Show keyboard layout</button>
+      <button id="reset-data" class="demo-event">Reset demo conversations</button>
+      <label class="motion-setting"><input id="reduced" type="checkbox"> Reduced motion</label>
+      <label class="width-setting">Preview width <select id="width"><option value="360">360 px</option><option value="390" selected>390 px</option><option value="412">412 px</option></select></label>
+      <p class="fixture-note">Local controls change the storyboard only. Real Ready must keep the same reservation ID while waiting. A live app requires server authorization for reveal and each planned capability.</p>
+    </aside>
+    <section class="preview-area" aria-label="Mobile visual preview">
+      <div class="preview-caption"><span id="experience-title">Connecting Waves</span><span>Android-sized study</span></div>
+      <div class="device" id="device">
+        <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg viewBox="0 0 40 16"><path d="M1 12h3V9H1zm6 0h3V6H7zm6 0h3V3h-3z" fill="currentColor"/><rect x="22" y="3" width="14" height="9" rx="2"/><path d="M38 6v3"/></svg></span></div>
+        <div id="phone-content"></div>
+        <div class="gesture-bar" aria-hidden="true"><span></span></div>
+      </div>
+      <p class="preview-footer">Lavender direction with original EZone characters</p>
+    </section>
+    <aside class="design-notes" aria-label="Design notes">
+      <span class="note-line" aria-hidden="true"></span>
+      <h2 id="note-title"></h2><p id="note-body"></p>
+      <dl><dt>Visual intent</dt><dd id="note-intent"></dd><dt>Interaction</dt><dd id="note-interaction"></dd><dt>Product boundary</dt><dd id="note-boundary"></dd></dl>
+      <div class="fixture-key"><span class="mini-wave" aria-hidden="true"></span><p>Backend roles: Fox and Panda.<br>Original animal illustrations.</p></div>
+      <p class="approval-note">Lavender is selected. Copy, disclosure fields and motion details remain for review.</p>
+    </aside>
+  </main>
+  <div id="announcement" role="status" class="sr-only" aria-live="polite"></div>
+  <script src="animal-artwork.js"></script>
+  <script src="animal-gallery.js"></script>
+  <script src="sharing-studies.js"></script>
+  <script src="prototype.js"></script>
+</body>
+</html>
+

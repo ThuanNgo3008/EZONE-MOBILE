@@ -24,11 +24,13 @@ public sealed class EmailVerificationTests
         var dto = AuthWorkflowTestData.Registration();
         var uid = await data.Service.RegisterAsync(dto);
         var before = (await data.Users.GetByIdAsync(uid))!;
-        var email = Assert.Single(data.Email.Attempts);
+        await using var host = new WebChatEIU.IntegrationTests.HttpSecurity.HttpSecurityHost(data);
+        var token = await host.SignInAccountAsync(uid, dto.Password);
+        var link = await data.SendVerificationAsync(uid, token);
         var settings = AuthEmulatorSettings.FromEnvironment();
-        var uri = AuthWorkflowTestData.ValidateVerificationLink(email.Link, settings);
+        var uri = AuthWorkflowTestData.ValidateVerificationLink(link, settings);
         Assert.Equal("127.0.0.1:9099", uri.Authority);
-        await data.VerifyEmailAsync(email);
+        await data.VerifyEmailAsync(link, dto.Email);
         Assert.True((await data.Auth.GetUserAsync(uid)).EmailVerified);
         Assert.False((await data.Users.GetByIdAsync(uid))!.IsActive);
         Assert.True(await data.Service.SyncEmailVerificationAsync(uid));

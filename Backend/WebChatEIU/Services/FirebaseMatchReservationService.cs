@@ -79,6 +79,9 @@ namespace WebChatEIU.Services
 
                     var user2Snapshot = await transaction
                         .GetSnapshotAsync(user2Reference);
+                if (await FirebaseAccessPolicy.RestrictedAsync(transaction, _firestoreDb, user1Id) ||
+                    await FirebaseAccessPolicy.RestrictedAsync(transaction, _firestoreDb, user2Id))
+                    throw new ModerationRejectedException("chat_restricted");
 
                     var historySnapshot = await transaction
                         .GetSnapshotAsync(historyReference);
@@ -135,6 +138,8 @@ namespace WebChatEIU.Services
                     var reservation = new FirebaseMatchReservation
                     {
                         ReservationId = reservationReference.Id,
+                        User1Animal = AnonymousAnimals.ForRole(AnonymousAnimals.Selected(user1Snapshot), true),
+                        User2Animal = AnonymousAnimals.ForRole(AnonymousAnimals.Selected(user2Snapshot), false),
                         User1Id = user1Id,
                         User2Id = user2Id,
                         MatchMode = matchMode,
@@ -404,6 +409,9 @@ namespace WebChatEIU.Services
                 var user1Snapshot = await transaction.GetSnapshotAsync(user1Reference);
 
                 var user2Snapshot = await transaction.GetSnapshotAsync(user2Reference);
+                if (await FirebaseAccessPolicy.RestrictedAsync(transaction, _firestoreDb, reservation.User1Id) ||
+                    await FirebaseAccessPolicy.RestrictedAsync(transaction, _firestoreDb, reservation.User2Id))
+                    throw new ModerationRejectedException("chat_restricted");
 
                 var historySnapshot = await transaction.GetSnapshotAsync(historyReference);
 
@@ -446,14 +454,15 @@ namespace WebChatEIU.Services
                     RoomId = newRoomReference.Id,
                     User1Id = reservation.User1Id,
                     User2Id = reservation.User2Id,
-                    User1Nickname = "Anonymous Fox",
-                    User2Nickname = "Anonymous Panda",
+                    User1Nickname = AnonymousAnimals.ForRole(reservation.User1Animal, true),
+                    User2Nickname = AnonymousAnimals.ForRole(reservation.User2Animal, false),
                     Status = "Active",
                     MatchMode = reservation.MatchMode,
                     Purpose = reservation.Purpose,
                     AffinityScore = 0,
                     BecamePersistentAt = timestamp,
                     CreatedAt = timestamp,
+                    InboxAt = timestamp,
                     UpdatedAt = timestamp
                 };
 
@@ -496,7 +505,7 @@ namespace WebChatEIU.Services
                 transaction.Delete(session2Reference);
 
 
-                if (reservation.MatchMode == "Random")
+                if (reservation.MatchMode is "Random" or "Smart")
                 {
                     if (queue1Snapshot.Exists)
                     {

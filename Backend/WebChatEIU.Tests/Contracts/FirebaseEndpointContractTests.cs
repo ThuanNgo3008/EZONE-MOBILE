@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.RateLimiting;
 using WebChatEIU.Controllers;
 using WebChatEIU.Hubs;
+using WebChatEIU.Services;
 
 namespace WebChatEIU.Tests.Contracts;
 
@@ -23,9 +24,9 @@ public class FirebaseEndpointContractTests
     {
         { typeof(FirebaseAuthController), nameof(FirebaseAuthController.Register), "POST", "api/firebase-auth/register", false },
         { typeof(FirebaseAuthController), nameof(FirebaseAuthController.SyncVerification), "POST", "api/firebase-auth/sync-verification", true },
-        { typeof(FirebaseAuthController), nameof(FirebaseAuthController.ResendVerification), "POST", "api/firebase-auth/resend-verification", false },
         { typeof(FirebaseAuthTestController), nameof(FirebaseAuthTestController.GetMe), "GET", "api/firebase-auth-test/me", true },
         { typeof(FirebaseSessionController), nameof(FirebaseSessionController.GetMe), "GET", "api/firebase-session/me", true },
+        { typeof(FirebaseChatPushController), nameof(FirebaseChatPushController.Register), "PUT", "api/firebase-chat-push", true },
         { typeof(FirebaseChatMessagesController), nameof(FirebaseChatMessagesController.SendMessage), "POST", "api/firebase-chat-messages", true },
         { typeof(FirebaseChatMessagesController), nameof(FirebaseChatMessagesController.GetMessages), "GET", "api/firebase-chat-messages/{roomId}", true },
         { typeof(FirebaseChatRoomsController), nameof(FirebaseChatRoomsController.TestCreateRoom), "POST", "api/firebase-chat-rooms/test-create", true },
@@ -62,7 +63,10 @@ public class FirebaseEndpointContractTests
         if (requiresFirebaseUser)
         {
             var policy = Assert.Single(authorization);
-            Assert.Equal("FirebaseUser", policy.Policy);
+            var expectedPolicy = controller == typeof(FirebaseSessionController) ||
+                controller == typeof(FirebaseAuthController)
+                ? FirebaseAccessPolicy.Onboarding : FirebaseAccessPolicy.User;
+            Assert.Equal(expectedPolicy, policy.Policy);
             Assert.Empty(controller.GetCustomAttributes<AllowAnonymousAttribute>(inherit: true));
             Assert.Empty(action.GetCustomAttributes<AllowAnonymousAttribute>(inherit: true));
         }
@@ -74,15 +78,17 @@ public class FirebaseEndpointContractTests
     }
 
     [Fact]
-    public void ResendVerification_RetainsItsRateLimitPolicy()
+    public void RegistrationRetainsRateLimitAndLegacyResendIsRemoved()
     {
-        var action = typeof(FirebaseAuthController)
-            .GetMethod(nameof(FirebaseAuthController.ResendVerification))!;
+        var controller = typeof(FirebaseAuthController);
+        var action = controller.GetMethod(nameof(FirebaseAuthController.Register))!;
         var limiter = action.GetCustomAttribute<EnableRateLimitingAttribute>();
         Assert.NotNull(limiter);
-        Assert.Equal("ResendVerification", limiter.PolicyName);
+        Assert.Equal("Registration", limiter.PolicyName);
         Assert.Null(action.GetCustomAttribute<DisableRateLimitingAttribute>());
-        Assert.Null(typeof(FirebaseAuthController).GetCustomAttribute<DisableRateLimitingAttribute>());
+        Assert.Null(controller.GetCustomAttribute<DisableRateLimitingAttribute>());
+        Assert.DoesNotContain(controller.GetMethods().SelectMany(method => method.GetCustomAttributes<HttpMethodAttribute>()),
+            route => route.Template == "resend-verification");
     }
 
     [Fact]

@@ -1,5 +1,8 @@
 ﻿using Google.Cloud.Firestore;
 using WebChatEIU.Models.Firestore;
+using Microsoft.AspNetCore.WebUtilities;
+using System.Globalization;
+using System.Text;
 
 namespace WebChatEIU.Services
 {
@@ -10,6 +13,51 @@ namespace WebChatEIU.Services
         public FirebaseReportService(FirestoreDb firestoreDb)
         {
             _firestoreDb = firestoreDb;
+        }
+
+        public sealed record ReporterReport(string ReportId, string Reason, DateTime CreatedAt, string Status);
+        public sealed record ReporterPage(IReadOnlyList<ReporterReport> Reports, string? NextCursor);
+
+        public async Task<ReporterPage> ListForReporterAsync(
+            string reporterId, int pageSize, string? cursor, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(reporterId) || pageSize is < 1 or > 50)
+                throw new ArgumentException("Invalid report listing parameters.");
+            var reports = _firestoreDb.Collection("reports");
+            var query = reports.WhereEqualTo("ReporterId", reporterId)
+                .OrderByDescending("CreatedAt").OrderByDescending(FieldPath.DocumentId)
+                .Limit(pageSize + 1);
+            if (cursor is not null)
+            {
+                if (cursor.Length is 0 or > 256)
+                    throw new ArgumentException("Invalid report cursor.");
+                string[] position;
+                try { position = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(cursor)).Split(':', 2); }
+                catch (FormatException) { throw new ArgumentException("Invalid report cursor."); }
+                if (position.Length != 2 ||
+                    !long.TryParse(position[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
+                    ticks > DateTime.MaxValue.Ticks ||
+                    position[1].Length is < 1 or > 128 ||
+                    !position[1].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+                    throw new ArgumentException("Invalid report cursor.");
+                query = query.StartAfter(Timestamp.FromDateTime(new DateTime(ticks, DateTimeKind.Utc)),
+                    reports.Document(position[1]));
+            }
+
+            var snapshot = await query.Select("Reason", "Status", "CreatedAt").GetSnapshotAsync(cancellationToken);
+            var page = snapshot.Documents.Take(pageSize).Select(doc =>
+            {
+                var reason = doc.ContainsField("Reason") ? doc.GetValue<string>("Reason")?.Trim().ToLowerInvariant() : null;
+                var status = doc.ContainsField("Status") ? doc.GetValue<string>("Status") : null;
+                return new ReporterReport(doc.Id,
+                    reason is "harassment" or "harmful" or "privacy" or "scam" ? reason : "other",
+                    doc.GetValue<Timestamp>("CreatedAt").ToDateTime(),
+                    status is "Credible" or "Dismissed" ? "Reviewed" : "Received");
+            }).ToArray();
+            if (snapshot.Count <= pageSize) return new ReporterPage(page, null);
+            var last = page[^1];
+            var positionKey = $"{last.CreatedAt.Ticks.ToString(CultureInfo.InvariantCulture)}:{last.ReportId}";
+            return new ReporterPage(page, WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(positionKey)));
         }
 
         public async Task<string> CreateReportAsync(
@@ -57,6 +105,9 @@ namespace WebChatEIU.Services
             {
                 throw new UnauthorizedAccessException("Access denied.");
             }
+            var reportReference = _firestoreDb.Collection("reports").Document(
+                FirebaseTextModerationService.CaseKey(reporterId,roomId,reportType+"\0"+(reportedMessageId ?? "User")));
+            if ((await reportReference.GetSnapshotAsync()).Exists) return reportReference.Id;
 
             if (room.Status != "Temporary" &&
                 room.Status != "AwaitingDecision" &&
@@ -127,10 +178,6 @@ namespace WebChatEIU.Services
                 evidenceDocuments.AddRange(recentMessages.Documents);
             }
 
-            var reportReference = _firestoreDb
-                .Collection("reports")
-                .Document();
-
             var report = new FirebaseReport
             {
                 ReportId = reportReference.Id,
@@ -149,6 +196,7 @@ namespace WebChatEIU.Services
 
             await _firestoreDb.RunTransactionAsync(async transaction =>
             {
+                if ((await transaction.GetSnapshotAsync(reportReference)).Exists) return;
                 var latestRoomSnapshot = await transaction
                     .GetSnapshotAsync(roomReference);
 
@@ -175,6 +223,7 @@ namespace WebChatEIU.Services
                 }
 
                 var capturedMessages = new List<FirebaseChatMessage>();
+                DocumentSnapshot? capturedMedia = null;
 
                 foreach (var document in evidenceDocuments)
                 {
@@ -191,6 +240,12 @@ namespace WebChatEIU.Services
                         currentSnapshot.ConvertTo<FirebaseChatMessage>());
                 }
 
+
+                if(reportType=="Message" && reportedMessageId is not null) {
+                    var target=capturedMessages.FirstOrDefault(x=>x.MessageId==reportedMessageId);
+                    if(target is not null && !target.Recalled && target.Kind is "Image" or "Video")
+                        capturedMedia=await transaction.GetSnapshotAsync(FirebaseSharingService.UploadRecords(_firestoreDb).Document(reportedMessageId));
+                }
 
                 var pairId = FirebaseMatchHistoryService.GeneratePairId(
                     latestRoom.User1Id,
@@ -221,6 +276,7 @@ namespace WebChatEIU.Services
 
 
                 transaction.Create(reportReference, report);
+                if(capturedMedia?.Exists==true)transaction.Update(capturedMedia.Reference,"EvidenceHeld",true);
 
                 if (!historySnapshot.Exists)
                 {
@@ -261,8 +317,14 @@ namespace WebChatEIU.Services
                         new Dictionary<string, object>
                         {
                             ["MessageId"] = messageId,
+                            ["Kind"] = message.Kind,
+                            ["MediaReference"] = capturedMedia?.Id == messageId && !message.Recalled ? messageId : "",
                             ["SenderId"] = message.SenderId,
-                            ["Content"] = message.Content,
+                            ["Content"] = message.Recalled ? "" : message.Content,
+                            ["MessageVersion"] = message.Version,
+                            ["Recalled"] = message.Recalled,
+                            ["EditedAt"] = message.EditedAt.HasValue ? message.EditedAt.Value : (object)null!,
+                            ["RecalledAt"] = message.RecalledAt.HasValue ? message.RecalledAt.Value : (object)null!,
                             ["CreatedAt"] = message.CreatedAt
                         });
                 }

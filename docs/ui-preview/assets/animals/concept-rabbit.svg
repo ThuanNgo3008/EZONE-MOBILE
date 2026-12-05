@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="character animal rabbit" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Rabbit artwork concept" focusable="false">
+  <ellipse fill="#32215f" opacity=".07" cx="60" cy="107" rx="32" ry="5"/>
+  <path fill="#ede7fa" stroke="#6546c4" stroke-width="2" d="M34 44C23 20 27 5 35 5c10 0 15 19 16 36m18 0C70 22 75 5 85 5c8 0 12 15 1 39Z"/>
+  <path fill="#b9a5d9" d="M35 14c-3 0-2 13 6 27h5c-2-16-7-27-11-27Zm50 0c-4 0-9 11-11 27h5c8-14 9-27 6-27Z"/>
+  <path fill="#f8f7fc" stroke="#6546c4" stroke-width="2" d="M20 66c0-23 17-34 40-34s40 11 40 34c0 24-18 36-40 36S20 90 20 66Z"/>
+  <ellipse fill="#ede7fa" cx="39" cy="77" rx="12" ry="7"/><ellipse fill="#ede7fa" cx="81" cy="77" rx="12" ry="7"/>
+  <g class="animal-eyes" fill="none" stroke="#32215f" stroke-linecap="round" stroke-width="4"><path d="M42 57v5M78 57v5"/></g>
+  <path fill="#6546c4" d="M54 76q6-5 12 0l-6 6Z"/>
+  <path class="smile" d="M50 85q10 9 20 0" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+  <path class="thinking-mouth" display="none" d="M54 88h12" fill="none" stroke="#32215f" stroke-width="3" stroke-linecap="round"/>
+</svg>

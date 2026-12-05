@@ -14,17 +14,20 @@ namespace WebChatEIU.Controllers
         private readonly FirebaseUserService _userService;
         private readonly ModerationService _moderationService;
         private readonly FirebaseChatRoomService _roomService;
+        private readonly FirebaseChatMessageDispatcher _dispatcher;
 
         public FirebaseChatMessagesController(
             FirebaseChatMessageService messageService,
             FirebaseUserService userService,
             FirebaseChatRoomService roomService,
-            ModerationService moderationService)
+            ModerationService moderationService,
+            FirebaseChatMessageDispatcher dispatcher)
         {
             _messageService = messageService;
             _userService = userService;
             _roomService = roomService;
             _moderationService = moderationService;
+            _dispatcher = dispatcher;
         }
 
         [HttpPost]
@@ -36,13 +39,15 @@ namespace WebChatEIU.Controllers
                 ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                 ?? User.FindFirst("sub")?.Value;
 
-            if (string.IsNullOrWhiteSpace(currentUserId))
+            if (string.IsNullOrWhiteSpace(currentUserId) ||
+                HttpContext.Items[FirebaseBearerSession.ValidatedSessionKey]
+                    is not FirebaseBearerSession.Session session || session.Uid != currentUserId)
             {
                 return Unauthorized();
             }
 
-            var currentUser = await _userService.GetByIdAsync(
-                currentUserId);
+            var currentUser = await _userService.ReadCallerAsync(
+                HttpContext, currentUserId, HttpContext.RequestAborted);
 
             if (currentUser == null ||
                 !currentUser.IsActive ||
@@ -67,29 +72,22 @@ namespace WebChatEIU.Controllers
 
             try
             {
-                var message = await _messageService.SendMessageAsync(
-                    request.RoomId,
-                    currentUserId,
-                    request.Content);
-
-                var room = await _roomService.GetRoomByIdAsync(request.RoomId);
-
-                if (room == null)
-                {
-                    return NotFound("Room not found.");
-                }
-
-                var senderRole = room.User1Id == currentUserId
-                    ? "User1"
-                    : "User2";
+                var message = await _dispatcher.SendAsync(request.RoomId,
+                    new(session.Uid, session.AuthenticatedAt, session.ExpiresAt), request.Content,
+                    HttpContext.RequestAborted);
 
                 return Ok(new
                 {
                     message.MessageId,
-                    SenderRole = senderRole,
+                    message.SenderRole,
                     message.Content,
-                    CreatedAt = message.CreatedAt.ToDateTime()
+                    message.CreatedAt
                 });
+            }
+            catch (ModerationRejectedException error)
+            {
+                return StatusCode(error.Code == "chat_restricted" ? 423 : error.Code == "moderation_unavailable" ? 503 : 422,
+                    new { code = error.Code, caseId = error.CaseId, rejected = true });
             }
             catch (ArgumentException ex)
             {
@@ -110,6 +108,69 @@ namespace WebChatEIU.Controllers
             }
         }
 
+        [HttpPost("{roomId}/read")]
+        public async Task<IActionResult> MarkRead(
+            string roomId,
+            [FromBody] MarkFirebaseMessageReadRequest? request,
+            CancellationToken cancellationToken)
+        {
+            string? currentUserId =
+                User.FindFirst("user_id")?.Value
+                ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                ?? User.FindFirst("sub")?.Value;
+
+            if (string.IsNullOrWhiteSpace(currentUserId) ||
+                HttpContext.Items[FirebaseBearerSession.ValidatedSessionKey]
+                    is not FirebaseBearerSession.Session session ||
+                session.Uid != currentUserId)
+            {
+                return Unauthorized();
+            }
+
+            if (string.IsNullOrWhiteSpace(roomId) ||
+                request == null ||
+                string.IsNullOrWhiteSpace(request.ObservedLastMessageId))
+            {
+                return BadRequest("Invalid read request.");
+            }
+
+            var currentUser = await _userService.ReadCallerAsync(HttpContext, currentUserId, cancellationToken);
+
+            if (currentUser == null ||
+                !currentUser.IsActive ||
+                currentUser.IsBanned ||
+                currentUser.IsDeleted)
+            {
+                return Forbid();
+            }
+
+            try
+            {
+                bool markedRead = await _messageService.MarkReadAsync(
+                    roomId,
+                    currentUserId,
+                    request.ObservedLastMessageId,
+                    cancellationToken
+                );
+
+                return Ok(new
+                {
+                    markedRead
+                });
+            }
+            catch (ArgumentException)
+            {
+                return BadRequest("Invalid read request.");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return Forbid();
+            }
+            catch (InvalidOperationException)
+            {
+                return NotFound("Room not found.");
+            }
+        }
 
         [HttpGet("{roomId}")]
         public async Task<IActionResult> GetMessages(
@@ -127,8 +188,8 @@ namespace WebChatEIU.Controllers
                 return Unauthorized();
             }
 
-            var currentUser = await _userService.GetByIdAsync(
-                currentUserId);
+            var currentUser = await _userService.ReadCallerAsync(
+                HttpContext, currentUserId, HttpContext.RequestAborted);
 
             if (currentUser == null ||
                 !currentUser.IsActive ||
@@ -146,24 +207,18 @@ namespace WebChatEIU.Controllers
                     pageSize,
                     cursor);
 
-                var room = await _roomService.GetRoomByIdAsync(roomId);
-
-                if (room == null)
-                {
-                    return NotFound("Room not found.");
-                }
-
                 return Ok(new
                 {
                     Messages = result.Messages.Select(message => new
                     {
                         message.MessageId,
 
-                        SenderRole = message.SenderId == room.User1Id
+                        SenderRole = message.SenderId == result.User1Id
                             ? "User1"
                             : "User2",
 
-                        message.Content,
+                        Content = message.Recalled ? "" : message.Content,
+                        message.Kind, message.Version, message.Recalled, EditedAt = message.EditedAt?.ToDateTime(), RecalledAt = message.RecalledAt?.ToDateTime(),
                         CreatedAt = message.CreatedAt.ToDateTime()
                     }),
                     result.NextCursor,
@@ -191,5 +246,10 @@ namespace WebChatEIU.Controllers
         public string RoomId { get; set; } = string.Empty;
 
         public string Content { get; set; } = string.Empty;
+    }
+
+    public class MarkFirebaseMessageReadRequest
+    {
+        public string ObservedLastMessageId { get; set; } = string.Empty;
     }
 }

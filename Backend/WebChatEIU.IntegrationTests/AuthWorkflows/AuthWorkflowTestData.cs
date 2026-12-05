@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Net;
 using System.Text.Json;
 using FirebaseAdmin;
@@ -37,13 +38,12 @@ internal sealed class AuthWorkflowTestData : IAsyncDisposable
             HttpClientFactory = factory
         }); // Deliberately owned default app: existing production services require DefaultInstance.
         Users = new FirebaseUserService(Database);
-        service = new FirebaseAuthService(Users, Email);
+        service = new FirebaseAuthService(Users);
         Assert.Same(FirebaseAuth.GetAuth(app), FirebaseAuth.DefaultInstance);
     }
 
     public FirestoreDb Database { get; }
     public FirebaseUserService Users { get; }
-    public RecordingEmailService Email { get; } = new();
     public FirebaseRandomMatchQueueService Queue => new(Database, new FirebaseMatchEligibilityService(Auth));
     public FirebaseAuthService Service { get { AssertOwnership(); return service; } }
     public FirebaseAuth Auth { get { AssertOwnership(); return FirebaseAuth.GetAuth(app); } }
@@ -61,24 +61,33 @@ internal sealed class AuthWorkflowTestData : IAsyncDisposable
     };
 
     public async Task<string> AccountWithProfileAsync(bool verified = true, bool active = true,
-        bool banned = false, bool deleted = false, bool disabled = false, string? password = null)
+        bool banned = false, bool deleted = false, bool disabled = false, string? password = null,
+        string? name = null)
     {
         var dto = Registration();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var account = await Auth.CreateUserAsync(new UserRecordArgs
         {
-            Email = dto.Email, DisplayName = dto.Fullname, EmailVerified = verified, Disabled = disabled,
+            Email = dto.Email, DisplayName = name ?? dto.Fullname, EmailVerified = verified, Disabled = disabled,
             Password = password
         }, timeout.Token);
         await Users.CreateAsync(new FirebaseUser
         {
-            UserId = account.Uid, Email = dto.Email, Fullname = dto.Fullname,
+            UserId = account.Uid, Email = dto.Email, Fullname = name ?? dto.Fullname,
             IsActive = active, IsBanned = banned, IsDeleted = deleted,
             MajorCode = dto.MajorCode, Cohort = dto.Cohort, BirthYear = dto.BirthYear,
             Interests = dto.Interests
         });
         return account.Uid;
     }
+
+    internal static object RevealConsent(long epoch = 0, string name = "Offline Workflow Student") =>
+        new
+        {
+            epoch,
+            policyVersion = FirebaseIdentityRevealService.Policy,
+            nameVersion = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name)))
+        };
 
     public async Task<string> MissingAccountWithProfileAsync()
     {
@@ -103,17 +112,37 @@ internal sealed class AuthWorkflowTestData : IAsyncDisposable
         return uri;
     }
 
-    public async Task VerifyEmailAsync(VerificationEmail email)
+    public async Task<string> SendVerificationAsync(string uid, string emulatorToken)
     {
         AssertOwnership();
-        var uri = ValidateVerificationLink(email.Link, settings);
+        var account = await Auth.GetUserAsync(uid);
+        using var transport = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
+        using var client = new HttpClient(transport) { Timeout = TimeSpan.FromSeconds(10) };
+        var origin = "http://" + settings.AuthHost;
+        using var send = await client.PostAsJsonAsync(
+            origin + "/identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=fake-api-key",
+            new { requestType = "VERIFY_EMAIL", idToken = emulatorToken });
+        Assert.Equal(HttpStatusCode.OK, send.StatusCode);
+        using var response = await client.GetAsync(origin + "/emulator/v1/projects/" + settings.ProjectId + "/oobCodes");
+        response.EnsureSuccessStatusCode();
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return body.RootElement.GetProperty("oobCodes").EnumerateArray()
+            .Last(code => code.GetProperty("email").GetString() == account.Email &&
+                code.GetProperty("requestType").GetString() == "VERIFY_EMAIL")
+            .GetProperty("oobLink").GetString()!;
+    }
+
+    public async Task VerifyEmailAsync(string link, string address)
+    {
+        AssertOwnership();
+        var uri = ValidateVerificationLink(link, settings);
         using var transport = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false };
         using var client = new HttpClient(transport) { Timeout = TimeSpan.FromSeconds(10) };
         // A single, prevalidated loopback GET. Never follow the captured URL to a remote site.
         using var response = await client.GetAsync(uri);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        Assert.Equal(email.Address, body.RootElement.GetProperty("authEmulator").GetProperty("email").GetString());
+        Assert.Equal(address, body.RootElement.GetProperty("authEmulator").GetProperty("email").GetString());
     }
 
     private void AssertOwnership()
