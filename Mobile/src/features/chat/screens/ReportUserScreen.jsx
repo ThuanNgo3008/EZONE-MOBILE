@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet } from 'react-native';
 import PresentationScreen, { Feedback } from '../../shared/PresentationScreen';
-import { AppText, AppTextInput, AppButton } from '../../../shared/ui';
+import { AppNotice, AppText, AppTextInput, AppButton } from '../../../shared/ui';
 import { useTranslation } from '../../../shared/i18n';
 import { colors } from '../../../shared/theme';
 import { roomScope } from '../components/presentationAccess';
@@ -111,7 +111,7 @@ function ReportForm({
         }}
       />
       {closureConfirmationRequired ? (
-        <AppText>{t('report.closesConversation')}</AppText>
+        <AppNotice tone="warning">{t('report.closesConversation')}</AppNotice>
       ) : null}
       <Feedback
         error={error}

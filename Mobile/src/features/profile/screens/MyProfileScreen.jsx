@@ -24,6 +24,7 @@ export default function MyProfileScreen({
   return (
     <PresentationScreen
       title={t('profile.title')}
+      whiteSurface
       showHero={false}
       onBack={onBack}
       safeAreaEdges={safeAreaEdges}

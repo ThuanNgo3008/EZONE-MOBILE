@@ -11,6 +11,16 @@ public sealed class TextModerationPolicyTests
     [InlineData(.8,true)]
     [InlineData(.99,true)]
     public void ScoresRequestReview_NotConfirmation(double score,bool review) => Assert.Equal(review,FirebaseTextModerationService.RequiresReview(Prediction(score)));
+    [Theory]
+    [InlineData("Đụ má mày", true)]
+    [InlineData("Đu\u0323 ma\u0301 ma\u0300y, idiot!", true)]
+    [InlineData("Địt mẹ mày!", true)]
+    [InlineData("Từ “đụ má mày” có nghĩa gì?", false)]
+    [InlineData("\"Đụ má mày\"", false)]
+    [InlineData("Tao kể cho mày nghe", false)]
+    [InlineData("Đụ má, quên chìa khóa rồi", false)]
+    public void AdditionalReviewSignalRequiresADirectedAttack(string text, bool expected) =>
+        Assert.Equal(expected, FirebaseTextModerationService.IsDirectedVietnameseAbuse(text));
     [Fact]
     public void EverySupportedClassifierCategoryCanRequestReview()
     {

@@ -1,18 +1,16 @@
 # Demo Firebase Cloud trên hai Android Emulator
 
-Android gọi Firebase Cloud `ezone-afa80` cho Email/Password, refresh token, FCM và Performance Monitoring. ASP.NET Core 8 trên laptop dùng chính Cloud Firestore của project. Mở sẵn hai AVD EZone x86_64. Launcher dùng `adb reverse` riêng cho cổng 5443. Kestrel nghe trên loopback và APK gọi `https://localhost:5443`.
+Android gọi Firebase Cloud `ezone-afa80` cho Email/Password, refresh token, FCM và Performance Monitoring. ASP.NET Core 8 trên laptop dùng chính Cloud Firestore của project. Mở sẵn một hoặc hai AVD x86_64. Launcher dùng `adb reverse` riêng cho cổng 5443. Kestrel nghe trên loopback và APK gọi `https://localhost:5443`.
 
 ## Chuẩn bị trên laptop
 
 1. Giữ `Mobile/android/app/src/realFirebase/google-services.json` của package `com.mobile_frontend.firebaseqa`. Đặt `GOOGLE_APPLICATION_CREDENTIALS` trỏ tới tệp service account của `ezone-afa80` trên máy. Giữ tệp ngoài repository và APK.
-2. Dùng hai hộp thư EIU dành riêng cho demo. Firebase Auth tạo tài khoản và phát hành link xác minh. Backend dùng MailKit để gửi link qua Gmail SMTP. Android gọi backend để đồng bộ xác minh và kích hoạt hồ sơ Firestore. Firebase gửi email đặt lại mật khẩu riêng.
-3. Lưu cấu hình SMTP và hai email được duyệt bằng .NET User Secrets. Các lệnh sau đọc App Password qua lời nhắc ẩn và truyền JSON qua stdin. Chạy từ thư mục gốc trên PowerShell 7.
+2. Dùng các hộp thư EIU dành riêng cho demo. Trong Firebase Console → **Authentication → Sign-in method**, bật **Email/Password**. Vào **Templates** kiểm tra mẫu **Email address verification** và giữ trang xử lý liên kết mặc định của Firebase. Backend tạo tài khoản và hồ sơ Firestore ở trạng thái chờ. Android yêu cầu Firebase Auth gửi thư, đọc lại trạng thái xác minh, làm mới token rồi gọi `/api/firebase-session/me` để kiểm tra quyền và kích hoạt hồ sơ.
+3. Lưu danh sách email được duyệt bằng .NET User Secrets. Chạy từ thư mục gốc trên PowerShell 7.
 
 ```powershell
 $projectFile = 'Backend/WebChatEIU/WebChatEIU.csproj'
 $demoSettings = @{
-    'Gmail:Email' = Read-Host 'Địa chỉ Gmail gửi link'
-    'Gmail:AppPassword' = Read-Host 'Gmail App Password' -MaskInput
     'CloudDemo:AllowedEmails:0' = Read-Host 'Hộp thư EIU demo 1'
     'CloudDemo:AllowedEmails:1' = Read-Host 'Hộp thư EIU demo 2'
 }
@@ -20,7 +18,7 @@ $demoSettings | ConvertTo-Json -Compress | dotnet user-secrets set --project $pr
 Remove-Variable demoSettings
 ```
 
-Launcher nạp User Secrets cho phiên demo cục bộ. Nếu chưa cấu hình hộp thư, vẫn có thể build, mở app và kiểm tra backend HTTPS. Việc đăng ký và truy cập dữ liệu được giới hạn theo danh sách email đã duyệt. Ghi log kết quả mà không chụp App Password, bearer token hoặc nội dung email.
+Launcher nạp User Secrets cho phiên demo cục bộ. Nếu chưa cấu hình hộp thư, vẫn có thể build, mở app và kiểm tra backend HTTPS. Việc đăng ký và truy cập dữ liệu được giới hạn theo cấu hình email đã duyệt. Dùng APK và backend cùng phiên bản vì endpoint gửi lại qua Gmail đã được gỡ. Giữ bearer token và liên kết xác minh ngoài ảnh chụp và báo cáo.
 
 ## Chạy và dừng
 
@@ -30,7 +28,7 @@ Dùng thư mục runtime ONNX đã cài theo [hướng dẫn AI](../Backend/Smar
 pwsh -File Mobile/scripts/Start-RealFirebaseDemo.ps1 -OfflineBuild -SmartModelDirectory '<smart-runtime>' -ModerationModelDirectory '<moderation-model>' -MediaToolsDirectory '<ffmpeg-bin>'
 ```
 
-Launcher khởi động các worker đã chọn và ASP.NET Core, kiểm tra TLS rồi build, cài và mở APK `realFirebase` trên `emulator-5554` và `emulator-5556`. Khi khởi động, từng app Android phải nhận HTTP 204 từ `/healthz` qua HTTPS. Có thể chỉ định `-Serial` và `-PeerSerial` nếu ADB gán serial khác. CA công khai chỉ nằm trong APK demo debuggable, khóa máy chủ nằm tạm trên laptop. Trust store hệ thống giữ nguyên. Module Firebase vẫn dùng SDK và các endpoint Cloud thật. Dừng từ cửa sổ thứ hai:
+Chạy `npm run demo` tại thư mục gốc để dùng tối đa hai AVD x86_64 mà ADB báo đã sẵn sàng. Với một AVD, demo vẫn bật các tính năng chạy được trên một máy, giữ khoảng chờ đo idle 60 giây và bỏ bước bật gọi giữa hai máy. Launcher chỉ cài vào các AVD đã chọn và chỉ mở app khi SHA-256 trên từng AVD khớp với APK `realFirebase` vừa build. Từng app Android phải nhận HTTP 204 từ `/healthz` qua HTTPS. Khi gọi PowerShell trực tiếp, có thể dùng `-Serial` và `-PeerSerial` để chỉ định AVD. CA công khai chỉ nằm trong APK demo debuggable, khóa máy chủ nằm tạm trên laptop. Trust store hệ thống giữ nguyên. Module Firebase vẫn dùng SDK và các endpoint Cloud thật. Dừng từ cửa sổ thứ hai:
 
 ```powershell
 pwsh -File Mobile/scripts/Start-RealFirebaseDemo.ps1 -Stop
@@ -41,7 +39,7 @@ Chia sẻ ảnh, video và vị trí chỉ bật khi truyền `-MediaToolsDirect
 ## Kiểm thử với hai tài khoản
 
 1. Trên mỗi AVD, đăng ký một hộp thư được duyệt, mở link trong hộp thư rồi xác nhận trên app. Đăng nhập và kiểm tra Conversations. Chọn Smart Matching với hai mô tả mục đích cùng nghĩa, cùng sở thích, sau đó nhấn Ready trên cả hai máy. Hệ thống ngăn ghép lại cùng cặp theo lịch sử, nên một cặp demo nên ưu tiên Smart Matching để kiểm tra ONNX. Dùng cặp thử khác nếu cần nghiệm thu riêng Random Matching.
-2. Gửi tin hợp lệ hai chiều. Kiểm tra tín hiệu SignalR và âm thanh Android. Để máy nhận ở Conversations, kiểm tra badge và thứ tự. Mở phòng để xác nhận badge về 0. Nhấn Home trên máy nhận, gửi một tin khác, mở ngăn thông báo và nhấn thông báo để mở đúng phòng. Android cần quyền thông báo và kênh Tin nhắn cần bật. Không dùng Force stop để mô phỏng nền. Nhật ký backend `Chat FCM submission` chỉ xác nhận phản hồi của FCM. `EZonePush` trong logcat ghi nhận khi Android nhận push và khi ứng dụng đăng thông báo mà không ghi nội dung chat, token push hay định danh tài khoản. Thông báo dùng biệt danh ẩn danh và lời nhắc chung để giữ riêng tư.
+2. Gửi tin hợp lệ hai chiều. Kiểm tra SignalR và âm thanh trong app. Để máy nhận ở Conversations, kiểm tra badge và thứ tự. Mở phòng để xác nhận badge về 0. Cấp quyền thông báo Android và bật kênh Tin nhắn trong Settings của Android. Nhấn Home trên máy nhận, gửi một tin khác, mở ngăn thông báo và nhấn thông báo để mở đúng phòng. Không dùng Force stop cho bước này. Nhật ký backend `Chat FCM submission` ghi phản hồi của FCM. Dùng logcat `EZonePush` để đối chiếu các bước Android nhận push, quyền/kênh chặn và thông báo được đăng. Thông báo chỉ có tên EZone và lời nhắc chung.
 3. Dùng nội dung thử nghiệm đã duyệt để kích hoạt AI Moderation. Xác nhận tin chờ xem xét không hiện ở máy nhận. Đối chiếu trace Firebase Performance của danh sách phòng và tải tin nhắn trên project. Kiểm tra đăng xuất trên cả hai máy.
 4. Sau khi cả hai đã đồng ý Reveal, gửi ảnh và mở từ máy còn lại. Chia sẻ vị trí thử nghiệm một lần và theo các thời hạn 1, 5, 15 phút. Xác nhận thông tin chi tiết bị ẩn sau khi hết hạn. Nếu app chưa rõ lần gửi trước đã hoàn tất, dùng **Kiểm tra trạng thái gửi** trước khi thử lại.
 
@@ -58,6 +56,10 @@ dotnet Backend/WebChatEIU/bin/Debug/net8.0/WebChatEIU.dll --audit-chat-inbox --m
 ```
 
 Demo không chạy backfill, không sửa Firestore Rules và không cần bật Billing hay triển khai Cloud Run. Android Google APIs cần Internet để nhận FCM thật.
+
+Mã hội thoại dùng chung nằm ở `chatRooms/{roomId}.ConversationCode`. Backend cấp mã một lần trong transaction với `chatConversationCodeState/sequence` khi thành viên truy cập phòng chưa có mã. Mã riêng cũ được bỏ qua mà vẫn giữ `roomId`, lịch sử và biệt danh. Triển khai backend và APK cùng nhau. Khi sao lưu hoặc phục hồi, giữ bộ cấp mã đồng bộ với các phòng.
+
+Biệt danh riêng vẫn nằm trong `chatConversationLabels`, một document cho mỗi tài khoản. Trang có phòng đọc thêm một document biệt danh trong trạng thái ổn định. Firestore Rules Cloud phải chặn truy cập trực tiếp từ Android vào các collection backend này. Kiểm tra hiện trạng trước khi dùng Cloud. Không cần backfill hàng loạt.
 
 ## Đo lượt đọc khi quota phục hồi
 

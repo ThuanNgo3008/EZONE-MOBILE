@@ -12,7 +12,8 @@ export const SESSION_OPERATIONS = Object.freeze({
  * @property {boolean} accepted False for obsolete operation completions.
  * @property {string} status One of existing SESSION_STATES.
  * @property {string|null} reason Local normalized category, not raw server text.
- * @property {boolean=} verificationEmailSent Only for a confirmed registration.
+ * @property {boolean=} verificationEmailSent Legacy registration field. Delivery is confirmed separately.
+ * @property {number=} retryAt Local earliest resend time in milliseconds.
  * @property {boolean=} cleanupComplete Local sign-out storage cleanup outcome.
  *
  * @typedef {Object} FirebaseSessionAdapter
@@ -25,8 +26,10 @@ export const SESSION_OPERATIONS = Object.freeze({
  * registration is not sign-in and supplies no session token.
  * @property {function(): Promise<SessionReceipt>} refreshSession Single-flight renewal + /me;
  * never authorize from renewal/token success alone.
- * @property {function(): Promise<SessionReceipt>} refreshVerificationStatus Sync verification,
- * renew claims and recheck /me. Sync success alone never selects authenticated.
+ * @property {function(string): Promise<SessionReceipt>} sendVerificationEmail Request Firebase delivery
+ * for the current restricted identity. Callers supply neither an address nor a token.
+ * @property {function(): Promise<SessionReceipt>} refreshVerificationStatus Reload the Firebase account,
+ * renew claims and recheck /me before granting application access.
  * @property {function(): Promise<SessionReceipt>} signOut Invalidate generation immediately,
  * stop owned connections, clear private caches and serialize credential deletion.
  * @property {function(): Promise<SessionReceipt>} resolveEligibility Real /me request; normalize

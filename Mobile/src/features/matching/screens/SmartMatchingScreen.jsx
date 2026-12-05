@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import PresentationScreen from '../../shared/PresentationScreen';
-import { AppText, AppTextInput, AppButton } from '../../../shared/ui';
+import { AppNotice, AppText, AppTextInput, AppButton } from '../../../shared/ui';
 import { useTranslation } from '../../../shared/i18n';
 import { MediaGlyph } from '../../../shared/ui/MediaSheet';
 import { colors, radii } from '../../../shared/theme';
@@ -67,10 +67,10 @@ export default function SmartMatchingScreen({ onBack, onSubmit, profileInterests
         <View style={styles.inputRow}>
           <AppTextInput accessibilityLabel={t('match.interests')} value={draft} onChangeText={setDraft}
             placeholder={t('match.interestExample')} maxLength={609} onSubmitEditing={add}
-            editable={!busy} returnKeyType="done" style={styles.interestField} />
+            editable={!busy} returnKeyType="done" style={styles.interestField} invalid={!interestsValid} />
           <AppButton title={t('match.addInterest')} variant="secondary" onPress={add} disabled={!draft.trim() || !interestsValid || busy} />
         </View>
-        {!interestsValid ? <AppText variant="labelSmall" color={colors.error} accessibilityLiveRegion="polite">{t('match.interestLimit')}</AppText> : null}
+        {!interestsValid ? <AppNotice inline>{t('match.interestLimit')}</AppNotice> : null}
         {suggestions.length && interests.length < 10 ? <>
           <AppText variant="labelSmall" color={colors.textSecondary}>{t('match.profileInterests')}</AppText>
           <View style={styles.chips}>{suggestions.map(item => (
@@ -81,7 +81,7 @@ export default function SmartMatchingScreen({ onBack, onSubmit, profileInterests
           ))}</View>
         </> : null}
       </View>
-      {failure ? <AppText color={colors.error} accessibilityLiveRegion="polite">{t('chat.error')}</AppText> : null}
+      {failure ? <AppNotice>{t('chat.error')}</AppNotice> : null}
       <AppButton title={t('match.startSmart')} disabled={!onSubmit || !valid} loading={busy} onPress={start} />
       <AppText variant="labelSmall" style={styles.subtitle} color={colors.textSecondary}>{t('match.smartPrivacyShort')}</AppText>
     </PresentationScreen>

@@ -290,18 +290,21 @@ test('stable IDs deduplicate updates without inventing IDs', () => {
 });
 test('long user messages are untruncated, unchanged and have caller timestamp slots', async () => {
   const content = 'Tiếng Việt '.repeat(250);
+  const createdAt = '2026-12-04T07:03:00.000Z';
+  const format = jest.fn(() => '14:03');
   const root = await render(Chat, {
     room,
     messages: [
-      { messageId: 'long', senderRole: 'User2', content, createdAt: 'date' },
+      { messageId: 'long', senderRole: 'User2', content, createdAt },
     ],
-    formatMessageTime: () => '14:03',
+    formatMessageTime: format,
   });
   const message = root.findByType(Message);
   const text = message
     .findAllByType('Text')
     .find(n => n.props.children === content);
   expect(text.props.numberOfLines).toBeUndefined();
+  expect(format).toHaveBeenCalledWith(createdAt);
   expect(message.props.timeLabel).toBe('14:03');
 });
 test.each([List, Chat])(
@@ -554,12 +557,12 @@ test('History pagination keeps the opaque cursor and announces remaining pages',
   act(() => button('chat.more').props.onPress());
   expect(older).toHaveBeenCalledWith('older-cursor');
 });
-test('missing timestamps are omitted rather than passed to a formatter that could invent now', async () => {
+test.each([undefined, 'invalid-date'])('unusable timestamp %s is not passed to the formatter', async createdAt => {
   const format = jest.fn(() => 'invented time');
   const root = await render(History, {
     roomId: 'a',
     room: { ...room, status: 'Closed' },
-    messages: [{ messageId: 'm', senderRole: 'User1', content: 'Hello' }],
+    messages: [{ messageId: 'm', senderRole: 'User1', content: 'Hello', createdAt }],
     formatMessageTime: format,
   });
   expect(format).not.toHaveBeenCalled();
@@ -943,6 +946,39 @@ test('labels are supplied separately from shared room DTOs and inherited map ent
   const copy = root.findAllByType('Text').map(n => n.props.children);
   expect(copy).not.toContain('counterpart-only alias');
   expect(copy).not.toContain('inherited alias');
+});
+
+test('server room codes distinguish identical animals and the owner nickname takes precedence in both languages', async () => {
+  const first = { ...room, conversationCode: 'A2' };
+  const second = { ...room, roomId: 'another-room', conversationCode: 'B2', privateNickname: 'Panda học Java' };
+  const open = jest.fn();
+  const root = await render(List, { rooms: [first, second], onOpenRoom: open });
+  const copy = () => root.findAllByType('Text').map(node => node.props.children);
+  for (const locale of ['vi', 'en']) {
+    await act(async () => language.setLanguage(locale));
+    expect(copy()).toContain(language.t(nicknameKey(first.partnerNickname)));
+    expect(copy()).toContain('(A2)');
+    expect(copy()).not.toContain('(B2)');
+    expect(copy()).not.toContain('· A2');
+    expect(copy()).toContain('Panda học Java');
+    expect(copy()).not.toContain(second.roomId);
+  }
+  act(() => root.findAllByType(Row)[1].findByType('Pressable').props.onPress());
+  expect(open).toHaveBeenCalledWith(second.roomId);
+});
+
+test('room details saves and clears only the private nickname of the displayed room', async () => {
+  const save = jest.fn(async () => ({ accepted: true }));
+  const root = await render(Details, { room: { ...room, privateNickname: 'Panda học Java' }, onSaveNickname: save });
+  act(() => button('chatNickname.edit').props.onPress());
+  const input = root.findByType(AppTextInput);
+  expect(input.props.value).toBe('Panda học Java');
+  act(() => input.props.onChangeText('Bạn học C#'));
+  await act(async () => button('chatNickname.save').props.onPress());
+  expect(save).toHaveBeenCalledWith(room.roomId, 'Bạn học C#');
+  act(() => button('chatNickname.edit').props.onPress());
+  await act(async () => button('chatNickname.clear').props.onPress());
+  expect(save).toHaveBeenLastCalledWith(room.roomId, '');
 });
 
 test('Conversations aligns its heading with the list and uses one safe-area surface', async () => {

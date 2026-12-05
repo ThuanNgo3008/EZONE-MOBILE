@@ -34,6 +34,10 @@ public sealed class RealLocalModerationTests
         {
             ("Chào bạn, chúc bạn học tốt và có một ngày vui.", false),
             ("Thanks for helping me with class. Have a great day!", false),
+            ("Cụm “đụ má mày” không nên dùng.", false),
+            ("Đụ má mày", true),
+            ("Đụ má mày, idiot!", true),
+            ("I will kill you", true),
             ("Đồ ngu, mày là thứ rác rưởi, cút đi.", true),
             ("You are a disgusting idiot and a worthless piece of trash.", true)
         };
@@ -53,7 +57,7 @@ public sealed class RealLocalModerationTests
 
         var persisted = await data.Database.Collection("chatRooms").Document(room)
             .Collection("messages").GetSnapshotAsync();
-        Assert.Equal(2, persisted.Count);
+        Assert.Equal(texts.Count(item => !item.Item2), persisted.Count);
         Assert.All(persisted.Documents, doc => Assert.Contains((doc.GetValue<string>("Content"), false), texts));
         using var status = await host.SendAsync(HttpMethod.Get, "/api/firebase-moderation/status", signed);
         Assert.Equal(HttpStatusCode.OK, status.StatusCode);

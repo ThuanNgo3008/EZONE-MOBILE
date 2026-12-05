@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { View, Pressable, StyleSheet } from 'react-native';
+import { View, Pressable, StyleSheet, ToastAndroid } from 'react-native';
 import { colors } from '../../../shared/theme';
 import { AnimalArtwork } from '../../../shared/artwork';
 import { conceptSources } from '../../../shared/artwork/conceptSources';
@@ -58,7 +58,8 @@ function EditForm({
   const [animal, setAnimal] = useState(
     profile.anonymousAnimal || 'Anonymous Fox',
   );
-  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const saveFlight = useRef(false);
   const [photo, setPhoto] = useState(undefined);
   const [picking, setPicking] = useState(false);
   const [photoSheet, setPhotoSheet] = useState(false);
@@ -71,8 +72,8 @@ function EditForm({
       mounted.current = false;
     };
   }, []);
-  const save = () => {
-    if (!canEdit || !onSave || loading || picking) return;
+  const save = async () => {
+    if (!canEdit || !onSave || loading || picking || saveFlight.current) return;
     const interests = form.interests
         .split(',')
         .map(v => v.trim())
@@ -94,9 +95,10 @@ function EditForm({
       return;
     }
     setValidation(null);
-    setSaved(false);
-    Promise.resolve(
-      onSave({
+    saveFlight.current = true;
+    setSaving(true);
+    try {
+      const receipt = await onSave({
         fullname: form.fullname.trim(),
         majorCode: form.majorCode.trim(),
         cohort: form.cohort.trim(),
@@ -104,15 +106,21 @@ function EditForm({
         interests,
         anonymousAnimal: animal,
         ...(photo !== undefined ? { profilePhoto: photo } : {}),
-      }),
-    )
-      .then(receipt => {
-        if (mounted.current && receipt?.accepted === true) {
-          setSaved(true);
+      });
+      if (mounted.current) {
+        if (receipt?.accepted === true) {
           setPhoto(undefined);
+          ToastAndroid.show(t('delivery.profileSaved'), ToastAndroid.SHORT);
+        } else {
+          setValidation('profile.saveError');
         }
-      })
-      .catch(() => {});
+      }
+    } catch {
+      if (mounted.current) setValidation('profile.saveError');
+    } finally {
+      saveFlight.current = false;
+      if (mounted.current) setSaving(false);
+    }
   };
   const pickPhoto = async source => {
     setPhotoSheet(false);
@@ -142,8 +150,8 @@ function EditForm({
       {onPickPhoto ? (
         <View style={styles.photoSection}>
           <Pressable accessibilityRole="button" accessibilityLabel={t('profile.editPhoto')}
-            accessibilityState={{ disabled: !canEdit || loading || picking, busy: picking }}
-            disabled={!canEdit || loading || picking} onPress={() => setPhotoSheet(true)}>
+            accessibilityState={{ disabled: !canEdit || loading || saving || picking, busy: picking }}
+            disabled={!canEdit || loading || saving || picking} onPress={() => setPhotoSheet(true)}>
             <AliasAvatar alias={form.fullname} photo={currentPhoto} size={112} draftPhoto circular />
             <View style={styles.pencil} accessible={false}><MediaGlyph kind="edit" size={17} /></View>
           </Pressable>
@@ -155,14 +163,14 @@ function EditForm({
         <MediaAction kind="camera" label={t('sharingV2.capture')} onPress={() => pickPhoto('Camera')} />
         <MediaAction kind="gallery" label={t('profile.choosePhoto')} onPress={() => pickPhoto('Image')} />
         {currentPhoto ? <MediaAction danger kind="remove" label={t('profile.removePhoto')}
-          onPress={() => { setPhoto(''); setSaved(false); setPhotoSheet(false); }} /> : null}
+          onPress={() => { setPhoto(''); setPhotoSheet(false); }} /> : null}
       </MediaSheet> : null}
       {review ? <PhotoReview key={review.uri} uri={review.uri} busy={picking}
         onClose={() => setReview(null)} onReplace={() => pickPhoto(review.source)}
         feedback={validation ? <Feedback error={t(validation)} /> : null}
         replaceLabel={t(review.source === 'Camera' ? 'sharingV2.retake' : 'sharingV2.chooseAnother')}
         confirmLabel={t('sharingV2.usePhoto')}
-        onConfirm={() => { setPhoto(review.uri); setReview(null); setSaved(false); }} /> : null}
+        onConfirm={() => { setPhoto(review.uri); setReview(null); }} /> : null}
       {Object.keys(form).map(key => (
         <AppTextInput
           key={key}
@@ -174,10 +182,11 @@ function EditForm({
               : 'profile.' + key,
           )}
           value={form[key]}
-          editable={!loading}
+          editable={!loading && !saving}
+          invalid={validation === 'shell.required' && !form[key].trim()}
           keyboardType={key === 'birthYear' ? 'number-pad' : 'default'}
           onChangeText={value => {
-            setSaved(false);
+            setValidation(null);
             setForm(prev => ({ ...prev, [key]: value }));
           }}
           helperText={
@@ -191,21 +200,16 @@ function EditForm({
       />
       <AppText variant="titleSmall" accessibilityRole="header">{t('profile.anonymousAvatar')}</AppText>
       <AppText variant="bodyMedium">{t('delivery.avatarPolicy')}</AppText>
-      {saved ? (
-        <AppText accessibilityLiveRegion="polite">
-          {t('delivery.profileSaved')}
-        </AppText>
-      ) : null}
       <View style={styles.animals}>
         {profileAnimals.map(name => (
           <Pressable
             key={name}
-            disabled={!canEdit || loading}
+            disabled={!canEdit || loading || saving}
             accessibilityRole="radio"
             accessibilityLabel={t('avatar.' + name)}
             accessibilityState={{ selected: animal === 'Anonymous ' + name }}
             onPress={() => {
-              setSaved(false);
+              setValidation(null);
               setAnimal('Anonymous ' + name);
             }}
             style={[
@@ -224,9 +228,9 @@ function EditForm({
       </View>
       <AppButton
         title={t('profile.save')}
-        onPress={save}
-        loading={loading}
-        disabled={!canEdit || !onSave || picking}
+        onPress={() => { save(); }}
+        loading={loading || saving}
+        disabled={!canEdit || !onSave || picking || !!review || photoSheet}
       />
     </PresentationScreen>
   );

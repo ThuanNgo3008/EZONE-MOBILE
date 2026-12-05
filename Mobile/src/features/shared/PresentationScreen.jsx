@@ -1,6 +1,6 @@
 import React from 'react';
 import { ScrollView, StatusBar, StyleSheet, View } from 'react-native';
-import { AppText, ScreenContainer } from '../../shared/ui';
+import { AppNotice, AppText, ScreenContainer } from '../../shared/ui';
 import HeroHeading from '../../shared/ui/HeroHeading';
 import { colors } from '../../shared/theme';
 import ChatPresentationHeader from '../chat/components/ChatPresentationHeader';
@@ -44,9 +44,7 @@ export default function PresentationScreen({
 }
 export function Feedback({ error, pending }) {
   return error ? (
-    <AppText color={colors.error} accessibilityLiveRegion="polite">
-      {error}
-    </AppText>
+    <AppNotice>{error}</AppNotice>
   ) : pending ? (
     <AppText color={colors.textSecondary}>{pending}</AppText>
   ) : null;

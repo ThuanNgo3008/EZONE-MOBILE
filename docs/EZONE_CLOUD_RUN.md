@@ -7,28 +7,25 @@ Phương án này giữ ASP.NET Core 8, Firebase project `ezone-afa80`, Cloud Fi
 1. Chọn project `ezone-afa80` trong Google Cloud Console. Kiểm tra **Billing** và chỉ liên kết tài khoản thanh toán sau khi chủ dự án duyệt ngân sách. Đặt cảnh báo chi phí trong **Billing → Budgets & alerts**. Cảnh báo không phải giới hạn chi tiêu. Cloud Build, Artifact Registry, Cloud Run, Secret Manager và Firestore đều có thể tính phí.
 2. Sau khi được duyệt, bật Cloud Run, Cloud Build, Artifact Registry và Secret Manager trong **APIs & Services → Library**. Giữ Identity Toolkit, Cloud Firestore và Firebase Cloud Messaging API của project hiện tại. Chọn vùng Cloud Run gần vị trí cơ sở dữ liệu Firestore.
 3. Tạo service account riêng cho runtime, ví dụ `ezone-run`. Gán quyền Firebase Authentication Admin, Cloud Datastore User và Firebase Cloud Messaging API Admin trong đúng project. Có thể dùng custom role chỉ chứa `cloudmessaging.messages.create` cho việc gửi FCM. Cấp người triển khai quyền dùng service account này. Cloud Run lấy Application Default Credentials từ service identity. Không tạo hoặc đưa key JSON vào container hay APK.
-4. Trong Secret Manager, tạo `ezone-smtp-email` và `ezone-smtp-app-password` từ tài khoản SMTP demo đã duyệt. Chỉ cấp `roles/secretmanager.secretAccessor` cho runtime trên hai secret này. Dùng số phiên bản cụ thể khi gắn secret. Firebase Auth phải bật Email/Password và dùng mẫu email đúng project. Chuẩn bị hai hộp thư EIU có người kiểm thử kiểm soát.
+4. Firebase Auth phải bật Email/Password và dùng mẫu email xác minh đúng project. Chuẩn bị các hộp thư EIU có người kiểm thử kiểm soát.
 5. Trong Cloud Logging, kiểm tra chính sách ghi request trước khi mở dịch vụ ra Internet. Không lưu URL có `access_token` của WebSocket và không bật log header `Authorization`, nội dung tin nhắn hoặc payload FCM. Nếu trình ghi request đưa query vào log, đặt exclusion cho request log chứa `access_token` trước khi chạy thử. Hiện tại Android SignalR hỗ trợ gửi bearer token qua header.
 
 ## Triển khai API tối thiểu
 
-Các lệnh bên dưới dành cho người có quyền triển khai sau khi đã duyệt billing và cấu hình secret. Chạy Google Cloud CLI từ thư mục gốc repository. `asia-southeast1` là ví dụ. Đổi sang vùng đã chọn nếu cần.
+Các lệnh bên dưới dành cho người có quyền triển khai sau khi đã duyệt billing. Chạy Google Cloud CLI từ thư mục gốc repository. `asia-southeast1` là ví dụ. Đổi sang vùng đã chọn nếu cần.
 
 ```bash
 PROJECT=ezone-afa80
 REGION=asia-southeast1
 SERVICE=ezone-api
 RUNTIME_SA="ezone-run@${PROJECT}.iam.gserviceaccount.com"
-SMTP_EMAIL_VERSION=1
-SMTP_PASSWORD_VERSION=1
 
 (cd Backend/WebChatEIU && gcloud meta list-files-for-upload)
 gcloud run deploy "$SERVICE" --project "$PROJECT" --region "$REGION" \
   --source Backend/WebChatEIU --service-account "$RUNTIME_SA" \
   --port 8080 --allow-unauthenticated --min 0 --max 1 \
   --timeout 3600 --no-cpu-throttling \
-  --set-env-vars 'ASPNETCORE_ENVIRONMENT=Production,Notifications__Enabled=false,ConversationInbox__UseActivityOrder=false,SmartMatching__Enabled=false,Moderation__Enabled=false' \
-  --set-secrets "Gmail__Email=ezone-smtp-email:${SMTP_EMAIL_VERSION},Gmail__AppPassword=ezone-smtp-app-password:${SMTP_PASSWORD_VERSION}"
+  --set-env-vars 'ASPNETCORE_ENVIRONMENT=Production,Notifications__Enabled=false,ConversationInbox__UseActivityOrder=false,SmartMatching__Enabled=false,Moderation__Enabled=false'
 
 gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='value(status.url)'
 ```

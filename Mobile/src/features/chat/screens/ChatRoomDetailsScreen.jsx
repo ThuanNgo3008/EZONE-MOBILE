@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -6,7 +6,7 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
-import { AppText, AppButton, ScreenContainer } from '../../../shared/ui';
+import { AppNotice, AppText, AppTextInput, AppButton, ScreenContainer } from '../../../shared/ui';
 import { colors, spacing } from '../../../shared/theme';
 import { useTranslation } from '../../../shared/i18n';
 import { nicknameKey, validId, validRole } from '../components/presentation';
@@ -28,15 +28,37 @@ export default function ChatRoomDetailsScreen({
   onReveal,
   onHistory,
   onConversations,
+  onSaveNickname,
   safeAreaEdges,
 }) {
   const { t } = useTranslation();
+  const [nicknameDraft, setNicknameDraft] = useState(null);
+  const [nicknameError, setNicknameError] = useState(false);
+  const [savingNickname, setSavingNickname] = useState(false);
+  const saveFlight = useRef(false);
   const known =
     validId(room?.roomId) &&
     validRole(room?.myRole) &&
     ['Active', 'Closed'].includes(room?.status);
   const active = known && room.status === 'Active';
   const identity = disclosedIdentity(room, access);
+  const anonymousName = t(nicknameKey(room?.partnerNickname));
+  const saveNickname = async value => {
+    if (!known || !onSaveNickname || saveFlight.current) return;
+    saveFlight.current = true;
+    setSavingNickname(true);
+    setNicknameError(false);
+    try {
+      const result = await onSaveNickname(room.roomId, value.trim());
+      if (result?.accepted) setNicknameDraft(null);
+      else setNicknameError(true);
+    } catch {
+      setNicknameError(true);
+    } finally {
+      saveFlight.current = false;
+      setSavingNickname(false);
+    }
+  };
   const action = (label, callback, danger = false) => (
     <Pressable
       accessibilityRole="button"
@@ -94,6 +116,7 @@ export default function ChatRoomDetailsScreen({
       <ChatPresentationHeader title={t('details.title')} onBack={onBack} />
       <ScrollView
         style={styles.body}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.bodyContent}
       >
         {loading ? (
@@ -104,9 +127,9 @@ export default function ChatRoomDetailsScreen({
         ) : null}
         {error ? (
           <View>
-            <AppText color={colors.error} accessibilityLiveRegion="polite">
+            <AppNotice>
               {typeof error === 'string' ? error : t('chat.error')}
-            </AppText>
+            </AppNotice>
             <AppButton
               title={t('chat.retry')}
               variant="text"
@@ -124,7 +147,8 @@ export default function ChatRoomDetailsScreen({
                 decorative
               />}
               <AppText variant="titleLarge" style={styles.name}>
-                {identity?.displayName ?? t(nicknameKey(room.partnerNickname))}
+                {identity?.displayName || room.privateNickname ||
+                  (room.conversationCode ? `${anonymousName} (${room.conversationCode})` : anonymousName)}
               </AppText>
               <AppText
                 variant="bodyMedium"
@@ -154,6 +178,31 @@ export default function ChatRoomDetailsScreen({
                   )
                 : null}
             </View>
+            {onSaveNickname && nicknameDraft === null
+              ? action('chatNickname.edit', () => {
+                setNicknameError(false);
+                setNicknameDraft(room.privateNickname || '');
+              }) : null}
+            {onSaveNickname && nicknameDraft !== null ? (
+              <View style={styles.nicknameEditor}>
+                <AppTextInput
+                  label={t('chatNickname.label')}
+                  accessibilityHint={t('chatNickname.privacy')}
+                  helperText={t('chatNickname.privacy')}
+                  error={nicknameError ? t('chatNickname.error') : undefined}
+                  value={nicknameDraft}
+                  onChangeText={value => { setNicknameDraft(value); setNicknameError(false); }}
+                  maxLength={48}
+                  editable={!savingNickname}
+                />
+                <AppButton title={t('chatNickname.save')} loading={savingNickname}
+                  disabled={!nicknameDraft.trim()} onPress={() => { saveNickname(nicknameDraft); }} />
+                {room.privateNickname ? <AppButton title={t('chatNickname.clear')} variant="text"
+                  disabled={savingNickname} onPress={() => { saveNickname(''); }} /> : null}
+                <AppButton title={t('chatNickname.cancel')} variant="text"
+                  disabled={savingNickname} onPress={() => setNicknameDraft(null)} />
+              </View>
+            ) : null}
             {active ? (
               <>
                 {onReveal ? action(identity ? 'reveal.reviewShared' : 'reveal.title', onReveal) : null}
@@ -198,6 +247,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   facts: { gap: 12, paddingBottom: 25 },
+  nicknameEditor: { paddingVertical: spacing.md, gap: spacing.sm },
   fact: { flexDirection: 'row', gap: 14 },
   factLabel: { flex: 1, minWidth: 0, fontSize: 13, lineHeight: 20 },
   factValue: {

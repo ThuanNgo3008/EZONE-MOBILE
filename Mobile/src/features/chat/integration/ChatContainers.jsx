@@ -379,13 +379,13 @@ function useRoom(
   };
   const scopedAction = callback =>
     callback &&
-    ((id = roomId) => {
+    ((id = roomId, ...args) => {
       if (
         valid(ticket) &&
         id === roomId &&
         roomScope(store.getSnapshot().rooms[roomId]?.room, roomId)
       )
-        callback(roomId);
+        return callback(roomId, ...args);
     });
   return {
     scope,
@@ -665,12 +665,15 @@ export function ChatRoomDetailsContainer({
   }, [active, roomId, state.scope, store]);
   return (
     <Details
+      key={`${state.scope || ''}:${roomId}`}
       room={state.room}
       access={revealAccess(state.room, state.reveal)}
       loading={state.loading}
       error={errorText(state.code, t)}
       onRetry={state.retry}
       onBack={onBack}
+      onSaveNickname={store.saveNickname && state.scope
+        ? state.scopedAction((id, value) => store.saveNickname(id, value)) : undefined}
       onConversation={state.scopedAction(onConversation)}
       onHistory={state.scopedAction(onHistory)}
       onConversations={onConversations}

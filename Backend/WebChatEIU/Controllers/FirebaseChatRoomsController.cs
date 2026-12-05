@@ -89,6 +89,7 @@ namespace WebChatEIU.Controllers
 
         [HttpGet]
         public async Task<IActionResult> ListRooms(
+            [FromServices] FirebaseConversationLabels conversationLabels,
             [FromQuery] int pageSize = 20,
             [FromQuery] string? cursor = null,
             CancellationToken cancellationToken = default)
@@ -105,6 +106,8 @@ namespace WebChatEIU.Controllers
 
                 var (rooms, nextCursor) = await _chatRoomService.ListForMemberAsync(
                     uid, pageSize, cursor, cancellationToken);
+                var labels = await conversationLabels.LoadAsync(uid, rooms, cancellationToken);
+                Response.Headers.CacheControl = "private, no-store";
                 return Ok(new
                 {
                     Rooms = rooms.Select(room =>
@@ -113,6 +116,8 @@ namespace WebChatEIU.Controllers
                         return new
                         {
                             room.RoomId,
+                            ConversationCode = labels[room.RoomId].Code,
+                            PrivateNickname = labels[room.RoomId].Nickname,
                             room.Status,
                             CreatedAt = room.CreatedAt.ToDateTime(),
                             LastActivityAt = room.UpdatedAt.ToDateTime(),
@@ -159,7 +164,8 @@ namespace WebChatEIU.Controllers
         }
 
         [HttpGet("{roomId}")]
-        public async Task<IActionResult> GetRoomById(string roomId, [FromServices] FirebaseSharingService sharing)
+        public async Task<IActionResult> GetRoomById(string roomId, [FromServices] FirebaseSharingService sharing,
+            [FromServices] FirebaseConversationLabels conversationLabels)
         {
             if (string.IsNullOrWhiteSpace(roomId))
             {
@@ -199,9 +205,13 @@ namespace WebChatEIU.Controllers
                 return Forbid();
             }
 
+            var label = (await conversationLabels.LoadAsync(currentUserId, [room], HttpContext.RequestAborted))[roomId];
+            Response.Headers.CacheControl = "private, no-store";
             return Ok(new
             {
                 room.RoomId,
+                ConversationCode = label.Code,
+                PrivateNickname = label.Nickname,
                 room.Status,
                 room.MatchMode,
                 room.Purpose,
@@ -218,6 +228,27 @@ namespace WebChatEIU.Controllers
                 room.TemporaryEndsAt,
                 room.DecisionEndsAt
             });
+        }
+
+        public sealed record SaveNicknameRequest(
+            [System.ComponentModel.DataAnnotations.Required(AllowEmptyStrings = true)] string Nickname);
+
+        [HttpPut("{roomId}/nickname")]
+        public async Task<IActionResult> SaveNickname(string roomId, [FromBody] SaveNicknameRequest request,
+            [FromServices] FirebaseConversationLabels labels, CancellationToken stop)
+        {
+            Response.Headers.CacheControl = "private, no-store";
+            var uid = User.FindFirst("user_id")?.Value;
+            if (string.IsNullOrWhiteSpace(uid)) return Unauthorized();
+            if (!FirebaseConversationLabels.TryNormalizeNickname(request.Nickname, out var nickname))
+                return BadRequest(new { code = "invalid_nickname" });
+            var user = await _userService.ReadCallerAsync(HttpContext, uid, stop);
+            if (!FirebaseMatchEligibilityService.HasEligibleProfile(user)) return Forbid();
+            var room = await _chatRoomService.GetRoomByIdAsync(roomId, stop);
+            if (room is null || (room.User1Id != uid && room.User2Id != uid)) return NotFound();
+            if (room.Status is not ("Active" or "Closed")) return Conflict();
+            var saved = await labels.SaveAsync(uid, room, nickname, stop);
+            return Ok(new { ConversationCode = saved.Code, PrivateNickname = saved.Nickname });
         }
 
         [HttpGet("reports/mine")]

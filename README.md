@@ -75,7 +75,7 @@ Smart Match currently takes a conversation purpose and interests together. The A
 | Layer | Technologies & Key Packages |
 | --- | --- |
 | **Mobile (Android)** | React Native CLI `0.86.0`, React `19.2.3`, React Navigation (`@react-navigation/native` `^7.3.8`, `native-stack`, `bottom-tabs`), `@microsoft/signalr` `^10.0.0`, `react-native-webrtc` `124.0.8`, `react-native-svg` `15.16.1`, `react-native-keychain` `^10.0.0`, `react-native-safe-area-context` `^5.5.2`, `react-native-image-picker` `^8.2.1`, AsyncStorage `^3.1.1`, Kotlin native modules (`CallAudioModule.kt`, `EZoneEnvironmentModule.kt`, `SecureSharingModule.kt`) |
-| **Backend API & Realtime** | ASP.NET Core 8 (`net8.0`), SignalR, `FirebaseAdmin` `3.7.0`, `Google.Cloud.Firestore` `3.13.0`, `Microsoft.AspNetCore.Authentication.JwtBearer` `8.0.8`, `MailKit` `4.16.0`, Swashbuckle Swagger `6.6.2` |
+| **Backend API & Realtime** | ASP.NET Core 8 (`net8.0`), SignalR, `FirebaseAdmin` `3.7.0`, `Google.Cloud.Firestore` `3.13.0`, `Microsoft.AspNetCore.Authentication.JwtBearer` `8.0.8`, Swashbuckle Swagger `6.6.2` |
 | **Admin Web Workspace** | React `^18.3.1`, Vite `^7.3.1`, Tailwind CSS `^3.4.17`, Radix UI primitives, `@microsoft/signalr` `^10.0.0`, `lucide-react` `^0.469.0`, ESLint `^9.39.4` |
 | **AI Services** | Python 3.12, `onnxruntime==1.23.2`, `tokenizers`, `numpy`, Hugging Face ONNX quantized models |
 | **Testing & Tooling** | xUnit (`WebChatEIU.Tests`, `WebChatEIU.IntegrationTests`), Jest `^29.6.3` + `react-test-renderer`, Node built-in test runner (`node --test`), Firebase Auth & Firestore Emulators, Gradle `9.3.1`, ADB |

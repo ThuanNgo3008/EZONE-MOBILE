@@ -40,6 +40,7 @@ public sealed class TextModerationTests
     [InlineData("Have a nice day!")]
     [InlineData("Please do not call people idiots.")]
     [InlineData("Đừng xúc phạm người khác.")]
+    [InlineData("Cụm “đụ má mày” không nên dùng.")]
     public async Task BenignOrUncertainSignalsPersistNormally_WithoutInventingConfirmation(string text)
     {
         await using var data = new AuthWorkflowTestData(); var a=await data.AccountWithProfileAsync(); var b=await data.AccountWithProfileAsync();
@@ -47,6 +48,25 @@ public sealed class TextModerationTests
         var saved=await new FirebaseChatMessageService(data.Database,service).PersistAsync(room,a,text);
         Assert.Equal(text,saved.Message.Content); Assert.Equal(1,model.Calls);
         Assert.False((await data.Database.Collection("moderationStates").Document(a).GetSnapshotAsync()).Exists);
+    }
+    [Theory]
+    [InlineData("Đụ má mày")]
+    [InlineData("Đu\u0323 ma\u0301 ma\u0300y, idiot!")]
+    public async Task DirectedVietnameseAbuseCanRequestReviewDespiteLowModelScores(string text)
+    {
+        await using var data = new AuthWorkflowTestData();
+        var a = await data.AccountWithProfileAsync();
+        var b = await data.AccountWithProfileAsync();
+        var room = await Room(data, a, b);
+        var inference = new Inference { Score = .1 };
+        var writer = new FirebaseChatMessageService(data.Database, Service(data, inference));
+        var caseId = await Hold(writer, room, a, text);
+        var evidence = await data.Database.Collection("moderationCases").Document(caseId).GetSnapshotAsync();
+        Assert.Equal(text, evidence.GetValue<string>("Content"));
+        Assert.Equal("PendingReview", evidence.GetValue<string>("Status"));
+        Assert.True(evidence.GetValue<bool>("DirectedVietnameseAbuse"));
+        Assert.Equal(1, inference.Calls);
+        Assert.Empty((await data.Database.Collection("chatRooms").Document(room).Collection("messages").GetSnapshotAsync()).Documents);
     }
     [Fact]
     public async Task PendingPredictionNeverConfirmsViolation_DuplicateAttemptsShareOnePrivateCase()

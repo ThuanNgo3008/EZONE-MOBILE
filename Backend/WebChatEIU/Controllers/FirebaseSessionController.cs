@@ -8,7 +8,7 @@ namespace WebChatEIU.Controllers
 {
     [ApiController]
     [Route("api/firebase-session")]
-    [Authorize(Policy = "FirebaseUser")]
+    [Authorize(Policy = FirebaseAccessPolicy.Onboarding)]
     public class FirebaseSessionController : ControllerBase
     {
         private readonly FirebaseUserService _userService;

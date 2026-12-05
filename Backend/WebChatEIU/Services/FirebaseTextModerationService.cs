@@ -46,6 +46,17 @@ public sealed class LocalTextModerationInference : ITextModerationInference
 public sealed class FirebaseTextModerationService(FirestoreDb database, IConfiguration configuration, ITextModerationInference inference)
 {
     public bool Enabled => configuration["Moderation:Enabled"] == "true";
+    internal static bool IsDirectedVietnameseAbuse(string text)
+    {
+        // Match a standalone attack addressed to someone, including a short code-switched
+        // suffix. A quoted phrase, discussion of a phrase or generic profanity is left to AI.
+        var normalized = text.Normalize(NormalizationForm.FormC);
+        return System.Text.RegularExpressions.Regex.IsMatch(normalized,
+            @"\A\s*(?:đụ|địt)\s+m[áẹ]\s+mày(?:\s*,?\s+(?:idiot|asshole))?\s*[.!?]*\s*\z",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant |
+            System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+    }
     public static bool RequiresReview(TextModerationPrediction prediction, double threshold = .8)
     {
         if (prediction.Truncated) throw new ModerationRejectedException("moderation_length");
@@ -93,7 +104,9 @@ public sealed class FirebaseTextModerationService(FirestoreDb database, IConfigu
         var prediction = await inference.EvaluateAsync(text, cancellation);
         var threshold = double.TryParse(configuration["Moderation:ReviewThreshold"], System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out var configured) && configured is >= .5 and <= 1 ? configured : .8;
-        if (!RequiresReview(prediction, threshold)) return;
+        var modelReview = RequiresReview(prediction, threshold);
+        var directedAbuse = IsDirectedVietnameseAbuse(text);
+        if (!modelReview && !directedAbuse) return;
         var statusAfter = await database.RunTransactionAsync(async transaction =>
         {
             var currentRoom = await transaction.GetSnapshotAsync(roomRef);
@@ -104,6 +117,7 @@ public sealed class FirebaseTextModerationService(FirestoreDb database, IConfigu
             transaction.Create(caseRef, new Dictionary<string, object> {
                 ["UserId"]=uid, ["RoomId"]=roomId, ["Content"]=text.Trim(), ["Status"]="PendingReview",
                 ["Model"]=prediction.Model, ["Revision"]=prediction.Revision, ["Scores"]=prediction.Scores,
+                ["DirectedVietnameseAbuse"]=directedAbuse,
                 ["SubmissionKind"]=editedMessageId is null ? "SendAttempt" : "EditAttempt", ["ContentNotDelivered"]=true,
                 ["MessageId"]=editedMessageId is null ? (object)null! : editedMessageId,
                 ["AttemptedMessageVersion"]=expectedMessageVersion.HasValue ? expectedMessageVersion.Value : (object)null!,

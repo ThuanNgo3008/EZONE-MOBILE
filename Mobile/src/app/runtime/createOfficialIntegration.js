@@ -71,6 +71,7 @@ export function createOfficialIntegration({ onAccountInvalidated } = {}) {
     integration, environment, fetchImpl,
     chatPush: !environment.local && native?.prepareChatPush ? {
       prepare: () => native.prepareChatPush(),
+      prepareChannel: language => native.prepareChatNotificationChannel?.(language),
       clear() {
         pushInstallation = undefined;
         native.clearChatPush();

@@ -60,6 +60,7 @@ jest.mock('../../../shared/i18n', () => ({
   useTranslation: () => ({ language: mockLanguage }),
 }));
 jest.mock('../../../shared/ui', () => ({
+  AppNotice: 'Text',
   AppText: 'Text',
   AppButton: 'Button',
   ScreenContainer: 'ScreenContainer',

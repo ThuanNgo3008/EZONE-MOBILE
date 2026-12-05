@@ -14,6 +14,15 @@ namespace WebChatEIU.Tests.Services;
 
 public sealed class FirebaseChatMessageDeliveryTests
 {
+    [Fact]
+    public void PushContainsOnlyRoutingBindingLocaleAndStableDeduplicationData()
+    {
+        var message = new FirebaseChatMessageEvent("roomA", "messageA", "User1", "private text", DateTime.UtcNow);
+        var payload = FirebaseChatPush.NotificationData(message, "binding", "vi");
+        Assert.Equal(new[] { "binding", "language", "messageId", "roomId", "type" }, payload.Keys.Order());
+        Assert.Equal("messageA", payload["messageId"]);
+        Assert.DoesNotContain("private text", payload.Values);
+    }
     private static readonly DateTime AuthTime = DateTime.UtcNow.AddHours(-1);
     private static readonly FirebaseChatMessageSender Sender = new("user-a", AuthTime, DateTime.UtcNow.AddHours(1));
     private static FirebasePersistedMessage Saved() => new(new FirebaseChatMessage

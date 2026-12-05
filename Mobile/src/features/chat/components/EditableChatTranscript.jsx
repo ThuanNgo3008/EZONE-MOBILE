@@ -7,7 +7,7 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
-import { AppButton, AppText, AppTextInput } from '../../../shared/ui';
+import { AppButton, AppNotice, AppText, AppTextInput } from '../../../shared/ui';
 import { colors } from '../../../shared/theme';
 import { useTranslation } from '../../../shared/i18n';
 import ChatTranscript from './ChatTranscript';
@@ -136,9 +136,9 @@ export default function EditableChatTranscript({
       ? 'review'
       : 'uncertain';
   const feedback = error ? (
-    <AppText color={colors.error} accessibilityLiveRegion="polite">
+    <AppNotice tone={errorKey === 'restricted' || errorKey === 'review' ? 'warning' : 'error'}>
       {t('messageActions.' + errorKey)}
-    </AppText>
+    </AppNotice>
   ) : null;
   return (
     <View style={styles.root}>

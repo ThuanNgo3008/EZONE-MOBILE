@@ -35,6 +35,8 @@ export default function RandomMatchingScreen({
   const searching = state === 'searching';
   const preparing = state === 'preparing';
   const uncertain = state === 'uncertain';
+  const noticeTone = quotaPaused || state === 'restricted' ? 'warning'
+    : uncertain || state === 'unavailable' ? 'error' : undefined;
   const canRestart = ['idle', 'stopped', 'cancelled', 'unavailable'].includes(
     state,
   );
@@ -44,6 +46,7 @@ export default function RandomMatchingScreen({
       matchMode={matchMode}
       title={t(title)}
       body={t(quotaPaused ? 'chat.firestoreQuota' : subtitle)}
+      noticeTone={noticeTone}
       onBack={busy ? undefined : onCancel}
       safeAreaEdges={safeAreaEdges}
       scene={

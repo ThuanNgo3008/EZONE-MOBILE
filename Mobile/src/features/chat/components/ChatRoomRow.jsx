@@ -17,6 +17,9 @@ export default function ChatRoomRow({
 }) {
   const { t } = useTranslation();
   const identity = roomPartnerIdentity(room, access);
+  const anonymousName = t(nicknameKey(identity.animal));
+  const displayName = identity.name || room.privateNickname || anonymousName;
+  const code = !identity.name && !room.privateNickname ? room.conversationCode : null;
   const known = room.status === 'Active' || room.status === 'Closed';
   const unreadCount =
     Number.isSafeInteger(summary?.unreadCount) &&
@@ -48,16 +51,20 @@ export default function ChatRoomRow({
       </View>
       <View style={styles.summary}>
         <View style={styles.topLine}>
-          <AppText
-            variant="titleSmall"
-            numberOfLines={1}
-            style={[
-              styles.name,
-              unreadCount > 0 && styles.unreadName,
-            ]}
-          >
-            {identity.name ?? t(nicknameKey(identity.animal))}
-          </AppText>
+          <View style={styles.nameLine}>
+            <AppText
+              variant="titleSmall"
+              numberOfLines={1}
+              style={[styles.name, unreadCount > 0 && styles.unreadName]}
+            >
+              {displayName}
+            </AppText>
+            {code ? (
+              <AppText variant="labelSmall" color={colors.textSecondary} numberOfLines={1}>
+                {`(${code})`}
+              </AppText>
+            ) : null}
+          </View>
 
           {timeLabel ? (
             <AppText
@@ -70,7 +77,7 @@ export default function ChatRoomRow({
           ) : null}
         </View>
 
-        {typeof privateDisplayLabel === 'string' &&
+        {!room.conversationCode && typeof privateDisplayLabel === 'string' &&
           privateDisplayLabel.trim() ? (
           <AppText
             variant="bodyMedium"
@@ -135,7 +142,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.divider,
   },
-  name: { flex: 1, minWidth: 0 },
+  nameLine: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 4 },
+  name: { flexShrink: 1, minWidth: 0 },
   unreadName: { fontWeight: '700' },
   summary: { flex: 1, minWidth: 0, gap: 5 },
   avatar: {

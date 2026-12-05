@@ -1,5 +1,6 @@
 /* eslint-env jest */
 import React from 'react';
+import { ToastAndroid } from 'react-native';
 import Renderer, { act } from 'react-test-renderer';
 import { LanguageProvider, useTranslation } from '../../i18n';
 import { AppButton, AppTextInput } from '..';
@@ -45,6 +46,7 @@ jest.mock('react-native', () => {
     Image: 'Image',
     StatusBar: 'StatusBar',
     TextInput: 'TextInput',
+    ToastAndroid: { SHORT: 0, show: jest.fn() },
     Pressable: 'Pressable',
     ScrollView: 'ScrollView',
     Modal: 'Modal',
@@ -144,6 +146,27 @@ afterEach(() => {
   if (tree) act(() => tree.unmount());
   tree = null;
   jest.clearAllMocks();
+});
+
+test('avatar selection only toasts after a successful save and duplicate presses share one request', async () => {
+  let finish;
+  const save = jest.fn(() => new Promise(resolve => { finish = resolve; }));
+  const root = await render(Edit, { profile, profileKey: 'account', canEdit: true, onSave: save });
+  expect(text()).not.toContain(language.t('delivery.profileSaved'));
+  const panda = root.findAllByType('Pressable').find(node => node.props.accessibilityLabel === language.t('avatar.Panda'));
+  act(() => panda.props.onPress());
+  expect(ToastAndroid.show).not.toHaveBeenCalled();
+  const press = button('profile.save').props.onPress;
+  act(() => { press(); press(); });
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ anonymousAnimal: 'Anonymous Panda' }));
+  await act(async () => finish({ accepted: true }));
+  expect(ToastAndroid.show).toHaveBeenCalledWith(language.t('delivery.profileSaved'), ToastAndroid.SHORT);
+  expect(text()).not.toContain(language.t('delivery.profileSaved'));
+  save.mockRejectedValueOnce(new Error('transport failure'));
+  await act(async () => button('profile.save').props.onPress());
+  expect(text()).toContain(language.t('profile.saveError'));
+  expect(ToastAndroid.show).toHaveBeenCalledTimes(1);
 });
 test.each([
   Unmatch,

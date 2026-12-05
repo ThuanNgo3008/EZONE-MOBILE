@@ -1,7 +1,6 @@
 package com.mobile_frontend
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
@@ -26,14 +25,22 @@ class EZoneMessagingService : FirebaseMessagingService() {
         val binding = message.data[EZoneNotificationState.BINDING]
         EZoneNotificationState.withRoom(this, message.data[EZoneNotificationState.ROOM], binding) { room ->
             val notifications = getSystemService(NotificationManager::class.java)
-            if (!notifications.areNotificationsEnabled()) return@withRoom
-            val vietnamese = message.data["language"] != "en"
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                notifications.createNotificationChannel(NotificationChannel(
-                    "ezone-chat", if (vietnamese) "Tin nhắn" else "Messages",
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ))
+            if (!notifications.areNotificationsEnabled()) {
+                if (BuildConfig.DEBUG) Log.i("EZonePush", "Chat notification blocked by app permission")
+                return@withRoom
             }
+            val vietnamese = message.data["language"] != "en"
+            EZoneNotificationState.channel(this, vietnamese)
+            if (android.os.Build.VERSION.SDK_INT >= 26 &&
+                notifications.getNotificationChannel(EZoneNotificationState.CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) {
+                if (BuildConfig.DEBUG) Log.i("EZonePush", "Chat notification blocked by channel settings")
+                return@withRoom
+            }
+            val messageId = message.data["messageId"] ?: message.messageId?.let {
+                android.util.Base64.encodeToString(it.toByteArray(),
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
+            } ?: return@withRoom
+            if (!EZoneNotificationState.isNewMessage(this, room, messageId)) return@withRoom
             val intent = Intent(this, MainActivity::class.java).apply {
                 action = EZoneNotificationState.OPEN_ROOM
                 data = Uri.fromParts("ezone-chat", room, null)
@@ -45,19 +52,14 @@ class EZoneMessagingService : FirebaseMessagingService() {
                 this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val builder = if (android.os.Build.VERSION.SDK_INT >= 26) {
-                Notification.Builder(this, "ezone-chat")
+                Notification.Builder(this, EZoneNotificationState.CHANNEL)
             } else {
                 @Suppress("DEPRECATION")
                 Notification.Builder(this).setDefaults(Notification.DEFAULT_SOUND)
             }
-            val sender = when (message.data["senderRole"]) {
-                "User1" -> if (vietnamese) "Cáo ẩn danh" else "Anonymous Fox"
-                "User2" -> if (vietnamese) "Gấu trúc ẩn danh" else "Anonymous Panda"
-                else -> "EZone"
-            }
             notifications.notify(room, 1, builder
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle(sender)
+                .setContentTitle("EZone")
                 .setContentText(if (vietnamese) "Bạn có tin nhắn mới" else "You have a new message")
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(tap)

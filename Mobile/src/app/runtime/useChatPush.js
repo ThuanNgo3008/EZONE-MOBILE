@@ -47,7 +47,9 @@ export function useChatPush({ chatPush, integration, scope, status, language, na
     const { signal } = work;
     const nav = navigation.current;
     let registering = false;
+    let tokenChanged = false;
     let registrationKey;
+    let registeredAt = 0;
     let failedKey;
     let retryAt = 0;
     let retryDelay = 0;
@@ -55,17 +57,21 @@ export function useChatPush({ chatPush, integration, scope, status, language, na
       if (registering || signal.aborted || AppState.currentState !== 'active') return;
       registering = true;
       try {
+        await chatPush.prepareChannel?.(language);
+        if (signal.aborted) return;
         if (!(await notificationPermission(signal)) || signal.aborted) return;
         const device = await chatPush.prepare();
         if (signal.aborted || !device) return;
         const key = device.token + device.binding + language;
-        if (registrationKey === key || (failedKey === key && Date.now() < retryAt)) return;
+        if ((registrationKey === key && Date.now() - registeredAt < 86400000) ||
+            (failedKey === key && Date.now() < retryAt)) return;
         if (failedKey !== key) retryDelay = 0;
         let accepted = false;
         try { accepted = await chatPush.register({ ...device, language }, signal); }
         catch { /* Wait for the next eligible foreground or token event. */ }
         if (accepted) {
           registrationKey = key;
+          registeredAt = Date.now();
           failedKey = undefined;
         } else {
           failedKey = key;
@@ -76,6 +82,10 @@ export function useChatPush({ chatPush, integration, scope, status, language, na
         // Messaging and sign-in are independent of push availability.
       } finally {
         registering = false;
+        if (tokenChanged) {
+          tokenChanged = false;
+          register();
+        }
       }
     };
     const open = () => openVerifiedPushRoom({ chatPush, integration, scope, nav: navigation.current, signal }).catch(() => {});
@@ -85,7 +95,10 @@ export function useChatPush({ chatPush, integration, scope, status, language, na
       register();
     });
     const tap = DeviceEventEmitter.addListener('EZonePushOpened', open);
-    const token = DeviceEventEmitter.addListener('EZonePushTokenChanged', register);
+    const token = DeviceEventEmitter.addListener('EZonePushTokenChanged', () => {
+      if (registering) tokenChanged = true;
+      else register();
+    });
     const unlistenNavigation = nav?.addListener?.('state', open);
     open();
     register();

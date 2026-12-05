@@ -1,6 +1,6 @@
 import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { AppText, AppButton, ScreenContainer } from '../../../shared/ui';
+import { AppNotice, AppText, AppButton, ScreenContainer } from '../../../shared/ui';
 import { colors, spacing } from '../../../shared/theme';
 import { useTranslation } from '../../../shared/i18n';
 import { BackChevron } from './ConnectionArtwork';
@@ -9,6 +9,7 @@ import HeroHeading from '../../../shared/ui/HeroHeading';
 export default function MatchingLayout({
   title,
   body,
+  noticeTone,
   countdown,
   onBack,
   children,
@@ -61,7 +62,7 @@ export default function MatchingLayout({
       <View style={[styles.copy, quiet && styles.quietCopy]}>
         <HeroHeading
           title={breakTitle ? title.replace('. ', '.\n') : title}
-          body={body}
+          body={noticeTone ? undefined : body}
           titleStyle={styles.headline}
           bodyStyle={styles.body}
           bodyVariant="bodyMedium"
@@ -78,6 +79,7 @@ export default function MatchingLayout({
             </AppText>
           ) : null}
         </HeroHeading>
+        {noticeTone ? <AppNotice tone={noticeTone}>{body}</AppNotice> : null}
         {children}
       </View>
       {quiet ? scene : null}

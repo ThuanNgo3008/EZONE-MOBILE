@@ -173,6 +173,25 @@ test('login loading and caller error are presentation-only', async () => {
       .some(n => n.props.children === 'Translated error'),
   ).toBe(true);
 });
+test('login validation follows the email field and updates when language changes', async () => {
+  const submit = jest.fn();
+  const root = await render(Login, { onSubmit: submit });
+  const fields = () => root.findAllByType(AppTextInput);
+  act(() => button('welcome.login').props.onPress());
+  expect(fields().every(field => field.props.invalid)).toBe(true);
+  act(() => {
+    fields()[0].props.onChangeText('invalid-email');
+    fields()[1].props.onChangeText('password');
+  });
+  act(() => button('welcome.login').props.onPress());
+  expect(fields()[0].props.error).toBe(translate('vi', 'shell.emailError'));
+  await act(async () => {
+    await language.setLanguage('en');
+  });
+  expect(fields()[0].props.error).toBe(translate('en', 'shell.emailError'));
+  expect(fields()[1].props.value).toBe('password');
+  expect(submit).not.toHaveBeenCalled();
+});
 test('registration retains field state across language changes and validates confirmation', async () => {
   const submit = jest.fn();
   const root = await render(Register, { onSubmit: submit });
@@ -229,6 +248,44 @@ test('registration rejects duplicate interests and future birth years', async ()
   );
   act(() => button('welcome.register').props.onPress());
   expect(submit).not.toHaveBeenCalled();
+  expect(root.findAllByType(AppTextInput)[4].props.error).toBe(language.t('register.yearError'));
+  expect(root.findAllByType(AppTextInput)[5].props.error).toBe(language.t('register.interestsError'));
+});
+
+test('registration shows all required errors and corrects a field without clearing the others', async () => {
+  const focus = jest.fn();
+  const root = await render(Register, { onSubmit: jest.fn() }, {
+    createNodeMock: node => node.type === 'TextInput' ? { focus } : null,
+  });
+  act(() => button('welcome.register').props.onPress());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(focus).toHaveBeenCalledTimes(1);
+  const inputs = () => root.findAllByType(AppTextInput);
+  expect(inputs().filter(input => input.props.error)).toHaveLength(8);
+  act(() => inputs()[0].props.onChangeText('Nguyễn An'));
+  expect(inputs()[0].props.error).toBeUndefined();
+  expect(inputs()[1].props.error).toBe(translate('vi', 'shell.emailError'));
+  await act(async () => language.setLanguage('en'));
+  expect(inputs()[1].props.error).toBe(translate('en', 'shell.emailError'));
+  expect(inputs()[0].props.value).toBe('Nguyễn An');
+});
+
+test('registration prevents duplicate submissions and maps only known backend fields', async () => {
+  let finish;
+  const submit = jest.fn(() => new Promise(resolve => { finish = resolve; }));
+  const root = await render(Register, { onSubmit: submit });
+  const inputs = () => root.findAllByType(AppTextInput);
+  const values = ['Nguyễn An', 'student@eiu.edu.vn', 'CIT', 'K22', '2004', 'Music, Reading, Running', 'secret', 'secret'];
+  act(() => inputs().forEach((field, i) => field.props.onChangeText(values[i])));
+  const press = button('welcome.register').props.onPress;
+  act(() => { press(); press(); });
+  expect(submit).toHaveBeenCalledTimes(1);
+  await act(async () => finish({
+    reason: 'email_already_registered', registrationFields: ['majorCode', 'notAField'],
+  }));
+  expect(inputs()[1].props.error).toBe(language.t('register.duplicateEmail'));
+  expect(inputs()[2].props.error).toBe(language.t('register.majorError'));
+  expect(inputs().map(input => input.props.value)).toEqual(values);
 });
 test.each([null, undefined, NaN, Infinity, -1, '60'])(
   'verification hides authoritative cooldown for unknown input %p',

@@ -3,11 +3,14 @@ param([switch]$SingleAvd)
 
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'DemoAndroidDevices.ps1')
 $launcher = Join-Path $PSScriptRoot 'Start-RealFirebaseDemo.ps1'
+$devices = @(Resolve-DemoAndroidDevices -Adb (Get-DemoAdb) -SingleAvd:$SingleAvd)
+$deviceArguments = @('-Serial', $devices[0])
 
 if ($SingleAvd) {
     Write-Host 'Starting EZone authentication demo (one AVD)...'
-    & pwsh -NoProfile -File $launcher -SingleAvd -AllowVerifiedEiu
+    & pwsh -NoProfile -File $launcher @deviceArguments -SingleAvd -AllowVerifiedEiu
     exit $LASTEXITCODE
 }
 
@@ -51,13 +54,18 @@ foreach ($filename in @('ffmpeg.exe', 'ffprobe.exe')) {
     }
 }
 
-Write-Host 'Starting EZone 2.0 full demo (two AVDs)...'
+if ($devices.Count -eq 2) {
+    $deviceArguments += @('-PeerSerial', $devices[1], '-Calling')
+} else {
+    $deviceArguments += '-SingleAvd'
+    Write-Host 'One emulator is ready. The full demo will run without two-device calling.'
+}
 
 & pwsh -NoProfile -File $launcher `
+    @deviceArguments `
     -SmartModelDirectory $smart `
     -ModerationModelDirectory $moderation `
     -MediaToolsDirectory $media `
-    -Calling `
     -AllowVerifiedEiu
 
 exit $LASTEXITCODE

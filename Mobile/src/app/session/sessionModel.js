@@ -252,6 +252,17 @@ export function settleSessionOperation(state, ticket, observation) {
     );
   } else if (
     activeTicket.operation === O.VERIFY &&
+    observation?.type === 'verificationPending' &&
+    state.status === S.VERIFICATION_REQUIRED
+  ) {
+    decision = {
+      status: S.VERIFICATION_REQUIRED,
+      reason: observation.recheck ? 'eligibility_recheck_required'
+        : observation.unavailable ? 'verification_status_unavailable' : 'verification_unresolved',
+      credentialEffect: 'retain',
+    };
+  } else if (
+    activeTicket.operation === O.VERIFY &&
     observation?.type === 'verificationResponse'
   ) {
     decision = resolveVerificationResponse(

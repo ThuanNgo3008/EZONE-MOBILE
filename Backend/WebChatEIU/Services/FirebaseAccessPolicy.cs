@@ -12,22 +12,23 @@ public sealed class FirebaseAccessPolicy(FirestoreDb database) : AuthorizationHa
     internal static readonly object FailureKey = new();
     private static readonly object CallerProfileKey = new();
     public const string User = "FirebaseUser", Support = "FirebaseSupport", Moderator = "FirebaseModerator", Enforcer = "FirebaseEnforcer";
+    public const string Onboarding = "FirebaseOnboarding";
     protected override async Task HandleRequirementAsync(AuthorizationHandlerContext context, FirebaseAccessRequirement requirement)
     {
         if (context.Resource is not HttpContext http || http.Items[FirebaseBearerSession.ValidatedSessionKey] is not FirebaseBearerSession.Session session) return;
         try
         {
             if (requirement.Capability == "Support") { context.Succeed(requirement); return; }
+            if (requirement.Capability != "Onboarding" &&
+                http.Items[FirebaseBearerSession.VerifiedEmailKey] is not true) return;
             var profile = await database.Collection("users").Document(session.Uid).GetSnapshotAsync(http.RequestAborted);
             http.Items[CallerProfileKey] = profile;
             if (profile.Exists && profile.ContainsField("IsBanned") && profile.GetValue<bool>("IsBanned"))
             { http.Items[FailureKey] = "account_banned"; context.Fail(); return; }
-            if (requirement.Capability == "Social") { context.Succeed(requirement); return; }
+            if (requirement.Capability is "Social" or "Onboarding") { context.Succeed(requirement); return; }
             var admin = await database.Collection("administrators").Document(session.Uid).GetSnapshotAsync(http.RequestAborted);
             if (!admin.Exists || !admin.GetValue<bool>("IsActive")) return;
             var roles = admin.GetValue<string[]>("Roles");
-            var account=await http.RequestServices.GetRequiredService<FirebaseAdmin.Auth.FirebaseAuth>().GetUserAsync(session.Uid,http.RequestAborted);
-            if(!account.EmailVerified)return;
             if (roles.Contains("enforcement_admin") || (requirement.Capability == "Review" && roles.Contains("moderator"))) context.Succeed(requirement);
         }
         catch (Exception error) when (error is RpcException or OperationCanceledException or InvalidOperationException or ArgumentException or FirebaseAdmin.Auth.FirebaseAuthException or HttpRequestException)

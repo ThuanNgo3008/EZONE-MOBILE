@@ -1,8 +1,8 @@
 # PowerShell 7.4+. Uses Cloud Firebase and the existing ASP.NET Core project.
 [CmdletBinding()]
 param(
-    [ValidatePattern('^emulator-\d+$')][string]$Serial = 'emulator-5554',
-    [ValidatePattern('^emulator-\d+$')][string]$PeerSerial = 'emulator-5556',
+    [ValidatePattern('^emulator-\d+$')][string]$Serial,
+    [ValidatePattern('^emulator-\d+$')][string]$PeerSerial,
     [string]$SmartModelDirectory,
     [string]$ModerationModelDirectory,
     [string]$MediaToolsDirectory,
@@ -16,19 +16,28 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $stateRoot = Join-Path ([IO.Path]::GetTempPath()) 'EZone-real-firebase-demo'
 $activeFile = Join-Path $stateRoot 'active.json'
-if (Test-Path -LiteralPath $activeFile) {
-    $active = Get-Content -LiteralPath $activeFile -Raw | ConvertFrom-Json
-    $running = $active.running -and (Get-Process -Id $active.pid -ErrorAction SilentlyContinue)
+function Get-RunningDemo {
+    if (Test-Path -LiteralPath $activeFile) {
+        $active = Get-Content -LiteralPath $activeFile -Raw | ConvertFrom-Json
+        if ($active.running -and (Get-Process -Id $active.pid -ErrorAction SilentlyContinue)) { $active }
+    }
 }
+$active = Get-RunningDemo
 if ($Stop) {
-    if (!$running) { throw 'No running real Firebase demo launcher was found.' }
+    if (!$active) { throw 'No running real Firebase demo launcher was found.' }
     $id = [guid]::ParseExact($active.run, 'N').ToString('N')
     Set-Content -LiteralPath (Join-Path $stateRoot "$id/stop") -Value 'stop'
     Write-Host 'Real Firebase demo shutdown requested.'
     return
 }
-if ($running) { throw 'The real Firebase demo is already running. Use -Stop first.' }
+if ($active) { throw 'The real Firebase demo is already running. Use -Stop first.' }
 if ($Calling -and $SingleAvd) { throw 'Use both demo AVDs for foreground calling.' }
+. (Join-Path $PSScriptRoot 'DemoAndroidDevices.ps1')
+$adb = Get-DemoAdb
+$serials = @(Resolve-DemoAndroidDevices -Adb $adb -Serial $Serial -PeerSerial $PeerSerial -SingleAvd:$SingleAvd)
+$callingEnabled = $Calling -and $serials.Count -eq 2
+if ($Calling -and !$callingEnabled) { Write-Host 'Two-device calling is unavailable with one emulator.' }
+Write-Host "Selected Android emulators: $($serials -join ', ')"
 if ($MediaToolsDirectory) {
     $MediaToolsDirectory = (Resolve-Path -LiteralPath $MediaToolsDirectory).Path
     foreach ($binary in @('ffmpeg.exe', 'ffprobe.exe')) {
@@ -44,26 +53,29 @@ if (!$env:GOOGLE_APPLICATION_CREDENTIALS -or
     (Get-Content -LiteralPath $env:GOOGLE_APPLICATION_CREDENTIALS -Raw | ConvertFrom-Json).project_id -ne 'ezone-afa80') {
     throw 'Set GOOGLE_APPLICATION_CREDENTIALS locally to the approved ezone-afa80 service account file.'
 }
-if (!$SingleAvd -and $Serial -eq $PeerSerial) { throw 'Choose two distinct emulator serials.' }
-$serials = if ($SingleAvd) { @($Serial) } else { @($Serial, $PeerSerial) }
 $mobile = Split-Path $PSScriptRoot
 $repo = Split-Path $mobile
 $android = Join-Path $mobile 'android'
 $backend = Join-Path $repo 'Backend/WebChatEIU'
 $ai = Join-Path $repo 'Backend/SmartMatchingAI'
-$adb = (Get-Command adb -ErrorAction Stop).Source
-foreach ($device in $serials) {
-    if ((& $adb -s $device get-state) -ne 'device' -or
-        (& $adb -s $device shell getprop sys.boot_completed).Trim() -ne '1' -or
-        (& $adb -s $device shell getprop ro.product.cpu.abi).Trim() -ne 'x86_64') {
-        throw "Expected a booted x86_64 emulator on $device."
-    }
-}
 $ports = @(5443)
 if ($SmartModelDirectory) { $ports += 5055 }
 if ($ModerationModelDirectory) { $ports += 5056 }
 if (Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue) {
     throw 'A Cloud demo port is already in use. Existing listeners were left alone.'
+}
+
+function Install-VerifiedDemoApk([string]$device, [string]$apk, [string]$expectedSha256) {
+    & $adb -s $device install -r $apk
+    $installedApk = (& $adb -s $device shell pm path com.mobile_frontend.firebaseqa) |
+        Select-String '^package:(/data/app/[A-Za-z0-9_./~+=-]+/base\.apk)$'
+    if (!$installedApk) { throw "The installed realFirebase APK was not found on $device." }
+    $baseApk = $installedApk.Matches[0].Groups[1].Value
+    $checksum = (& $adb -s $device shell sha256sum $baseApk) -join ' '
+    if ($checksum -notmatch '^([0-9a-fA-F]{64})\s' -or $Matches[1] -ne $expectedSha256) {
+        throw "The installed APK on $device does not match this demo build (SHA-256)."
+    }
+    Write-Host "APK SHA-256 verified on $device."
 }
 
 function Start-DemoProcess($executable, $arguments, $name, $environment = @{}) {
@@ -166,7 +178,14 @@ $null = New-Item -ItemType Directory -Path $caDirectory -Force
 $publicCa = Join-Path $caDirectory 'ezone_cloud_demo_ca.pem'
 $workers = [Collections.Generic.List[Diagnostics.Process]]::new()
 $mapped = [Collections.Generic.List[string]]::new()
-@{run=$id;pid=$PID;running=$true} | ConvertTo-Json -Compress | Set-Content -LiteralPath $activeFile
+# Serialize the claim so concurrent launchers cannot start duplicate workers.
+$claim = [IO.File]::Open((Join-Path $stateRoot 'launcher.lock'), 'OpenOrCreate', 'Write', 'None')
+try {
+    if (Get-RunningDemo) { throw 'The real Firebase demo is already running. Use -Stop first.' }
+    @{run=$id;pid=$PID;running=$true} | ConvertTo-Json -Compress | Set-Content -LiteralPath $activeFile
+} finally {
+    $claim.Dispose()
+}
 try {
     $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
     New-DemoTls $publicCa $pfx $password
@@ -192,7 +211,7 @@ try {
         Sharing__Root = Join-Path $stateRoot 'private-media'
         Sharing__FFmpeg = $MediaToolsDirectory ? (Join-Path $MediaToolsDirectory 'ffmpeg.exe') : $null
         Sharing__FFprobe = $MediaToolsDirectory ? (Join-Path $MediaToolsDirectory 'ffprobe.exe') : $null
-        Calling__Enabled = ([bool]$Calling) ? 'true' : 'false'
+        Calling__Enabled = $callingEnabled ? 'true' : 'false'
     }
     $workers.Add($server)
     Wait-DemoHealth $server 'https://localhost:5443/healthz' $publicCa
@@ -206,6 +225,8 @@ try {
         & .\gradlew.bat @gradleOptions
     } finally { Pop-Location }
     $apk = Join-Path $android 'app/build/outputs/apk/realFirebase/app-realFirebase.apk'
+    $apkSha256 = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash
+    Write-Host "Demo build APK SHA-256: $apkSha256"
     if ($SingleAvd) {
         Write-Host "Idle window started $([DateTimeOffset]::UtcNow.ToString('O')). Logs: $run"
         for ($second = 0; $second -lt 60; $second++) {
@@ -216,9 +237,13 @@ try {
         Write-Host "Idle window ended $([DateTimeOffset]::UtcNow.ToString('O'))."
     }
     foreach ($device in $serials) {
+        if (Test-Path -LiteralPath $stopFile) { return }
+        Install-VerifiedDemoApk $device $apk $apkSha256
+    }
+    foreach ($device in $serials) {
+        if (Test-Path -LiteralPath $stopFile) { return }
         & $adb -s $device reverse --no-rebind tcp:5443 tcp:5443
         $mapped.Add($device)
-        & $adb -s $device install -r $apk
         & $adb -s $device shell am start -W -n 'com.mobile_frontend.firebaseqa/com.mobile_frontend.MainActivity'
         $appProcess = (& $adb -s $device shell pidof com.mobile_frontend.firebaseqa).Trim()
         $deviceHealth = $null

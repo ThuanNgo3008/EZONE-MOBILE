@@ -49,7 +49,7 @@ export default function ChatTranscript({
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       renderItem={({ item: { message: item, separator, showTime } }) => {
-        const timeLabel = showTime || separator
+        const timeLabel = showTime || separator === 'time'
           ? formatMessageTime?.(item.createdAt) ?? time.format(new Date(item.createdAt))
           : undefined;
         return <View>

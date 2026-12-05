@@ -88,7 +88,6 @@ namespace WebChatEIU
             builder.Services.AddSingleton(FirebaseAuth.DefaultInstance);
             // The Cloud demo must not sweep other users' reservations or rooms.
             if (!cloudDemo) builder.Services.AddHostedService<FirebaseRoomExpirationWorker>();
-            builder.Services.AddScoped<IEmailService, EmailService>();
             AddApiServices(builder.Services);
 
             var app = builder.Build();
@@ -115,6 +114,7 @@ namespace WebChatEIU
             services.AddScoped<FirebaseAuthService>();
             services.AddScoped<FirebaseUserService>();
             services.AddScoped<FirebaseChatRoomService>();
+            services.AddScoped<FirebaseConversationLabels>();
             services.AddScoped<FirebaseChatMessageService>();
             services.AddScoped<IFirebaseChatMessageWriter>(services => services.GetRequiredService<FirebaseChatMessageService>());
             services.AddSingleton<IFirebaseChatMessageNotifier, FirebaseChatMessageNotifier>();
@@ -180,18 +180,6 @@ namespace WebChatEIU
                             AutoReplenishment = true
                         }));
 
-                options.AddPolicy("ResendVerification", context =>
-                    RateLimitPartition.GetFixedWindowLimiter(
-                        partitionKey:
-                            context.Connection.RemoteIpAddress?.ToString()
-                            ?? "unknown",
-                        factory: _ => new FixedWindowRateLimiterOptions
-                        {
-                            PermitLimit = 3,
-                            Window = TimeSpan.FromMinutes(15),
-                            QueueLimit = 0,
-                            AutoReplenishment = true
-                        }));
             });
 
             // ===========================
@@ -273,7 +261,7 @@ namespace WebChatEIU
                     policy.RequireAuthenticatedUser();
                     policy.AddRequirements(new FirebaseAccessRequirement("Social"));
                 });
-                foreach (var entry in new[] { (FirebaseAccessPolicy.Support,"Support"), (FirebaseAccessPolicy.Moderator,"Review"), (FirebaseAccessPolicy.Enforcer,"Enforce") })
+                foreach (var entry in new[] { (FirebaseAccessPolicy.Onboarding,"Onboarding"), (FirebaseAccessPolicy.Support,"Support"), (FirebaseAccessPolicy.Moderator,"Review"), (FirebaseAccessPolicy.Enforcer,"Enforce") })
                     options.AddPolicy(entry.Item1, policy => policy.AddAuthenticationSchemes("Firebase").RequireAuthenticatedUser().AddRequirements(new FirebaseAccessRequirement(entry.Item2)));
             });
 

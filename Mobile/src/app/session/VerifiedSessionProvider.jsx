@@ -27,7 +27,7 @@ const METHODS = [
   'signOut',
 ];
 const IDENTITY = new Set(['signIn', 'register', 'signOut']);
-const OPTIONAL_METHODS = ['submitAccountAppeal', 'getAccountSupportStatus'];
+const OPTIONAL_METHODS = ['submitAccountAppeal', 'getAccountSupportStatus', 'sendVerificationEmail'];
 const blank = () => safeSnapshot({ status: S.BOOTSTRAPPING });
 
 function buildView(owner) {

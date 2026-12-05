@@ -40,7 +40,8 @@ namespace WebChatEIU.Services
                 throw new ArgumentException("Invalid message content.");
             }
 
-            await _moderation.EvaluateAsync(roomId, senderId, content, cancellationToken);
+            var canonicalContent = content.Trim();
+            await _moderation.EvaluateAsync(roomId, senderId, canonicalContent, cancellationToken);
 
             var roomReference = _firestoreDb
                 .Collection("chatRooms")
@@ -54,7 +55,7 @@ namespace WebChatEIU.Services
             {
                 MessageId = messageReference.Id,
                 SenderId = senderId,
-                Content = content.Trim(),
+                Content = canonicalContent,
                 CreatedAt = Timestamp.FromDateTime(DateTime.UtcNow)
             };
 

@@ -49,5 +49,8 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "chatConversationLabels", "fieldPath": "Codes", "indexes": [] },
+    { "collectionGroup": "chatConversationLabels", "fieldPath": "Nicknames", "indexes": [] }
+  ]
 }

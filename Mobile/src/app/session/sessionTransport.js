@@ -69,13 +69,23 @@ export function requestRegistration({ baseUrl, input, fetchImpl }) {
   );
 }
 
-export function requestVerificationSync({ baseUrl, idToken, fetchImpl }) {
+function requestFirebaseAccount({ apiKey, idToken, fetchImpl, language }, action, fields) {
   return requestJson(
     fetchImpl,
-    baseUrl.replace(/\/+$/, '') + '/firebase-auth/sync-verification',
+    'https://identitytoolkit.googleapis.com/v1/accounts:' + action + '?key=' + encodeURIComponent(apiKey),
     {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + idToken },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(language ? { 'X-Firebase-Locale': language === 'vi' ? 'vi' : 'en' } : {}),
+      },
+      body: JSON.stringify({ idToken, ...fields }),
     },
   );
 }
+
+export const requestFirebaseVerification = input =>
+  requestFirebaseAccount(input, 'sendOobCode', { requestType: 'VERIFY_EMAIL' });
+
+export const requestFirebaseAccountLookup = input =>
+  requestFirebaseAccount(input, 'lookup');

@@ -42,6 +42,7 @@ export default function SettingsScreen({
   return (
     <PresentationScreen
       title={t('settings.title')}
+      whiteSurface
       showHero={false}
       onBack={onBack}
       safeAreaEdges={safeAreaEdges}

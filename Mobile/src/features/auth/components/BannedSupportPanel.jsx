@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import EntryLayout from './EntryLayout';
-import { AppText, AppTextInput, AppButton } from '../../../shared/ui';
+import { AppNotice, AppText, AppTextInput, AppButton } from '../../../shared/ui';
 import { useTranslation } from '../../../shared/i18n';
 export default function BannedSupportPanel({
   onSubmitAppeal,
@@ -33,18 +33,16 @@ export default function BannedSupportPanel({
   return (
     <EntryLayout
       title={t('enforcement.bannedTitle')}
-      body={t('enforcement.bannedBody')}
       showWordmark={false}
       avoidKeyboard
     >
+      <AppNotice tone="danger">{t('enforcement.bannedBody')}</AppNotice>
       {status ? (
         <AppText accessibilityLiveRegion="polite">
           {t('enforcement.appeal.' + status)}
         </AppText>
       ) : null}
-      {error ? (
-        <AppText accessibilityLiveRegion="polite">{t('chat.error')}</AppText>
-      ) : null}
+      {error ? <AppNotice>{t('appeals.error')}</AppNotice> : null}
       {onAppeals ? (
         <AppButton title={t('appeals.title')} onPress={onAppeals} />
       ) : (

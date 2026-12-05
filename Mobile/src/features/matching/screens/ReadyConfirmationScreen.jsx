@@ -66,6 +66,7 @@ export default function ReadyConfirmationScreen({
       breakTitle={current === 'ready' || current === 'waiting'}
       countdown={countdownText}
       body={description}
+      noticeTone={quotaPaused || current === 'expired' ? 'warning' : current === 'uncertain' ? 'error' : undefined}
       safeAreaEdges={safeAreaEdges}
       onBack={onBack}
       scene={

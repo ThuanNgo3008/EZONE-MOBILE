@@ -11,7 +11,7 @@ import {
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import useReducedMotion from '../../matching/components/useReducedMotion';
-import { AppButton, AppText, ScreenContainer } from '../../../shared/ui';
+import { AppButton, AppNotice, AppText, ScreenContainer } from '../../../shared/ui';
 import HeroHeading from '../../../shared/ui/HeroHeading';
 import { AnimalArtwork } from '../../../shared/artwork';
 import { useTranslation } from '../../../shared/i18n';
@@ -484,11 +484,7 @@ export default function VoiceVideoCallScreen({
         <AppText style={[styles.voiceSoft, styles.center]}>
           {t('call.permission')}
         </AppText>
-        {error ? (
-          <AppText color={colors.error} style={styles.center}>
-            {error}
-          </AppText>
-        ) : null}
+        <AppNotice>{error}</AppNotice>
         <AppButton
           title={t('call.reviewPermissions')}
           variant="secondary"

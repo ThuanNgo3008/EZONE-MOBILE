@@ -17,12 +17,14 @@ export default function ScreenShell({
   compactBack = false,
   compactBrandSpacing = false,
   safeAreaEdges,
+  scrollViewProps,
 }) {
   const { t } = useTranslation();
   return (
     <ScreenContainer
       scroll
       edges={safeAreaEdges}
+      scrollViewProps={scrollViewProps}
       contentContainerStyle={styles.content}
     >
       {onBack ? (

@@ -28,6 +28,11 @@ class EZoneEnvironmentModule(private val context: ReactApplicationContext): Reac
      }
  }
 
+ @ReactMethod fun prepareChatNotificationChannel(language: String, promise: Promise) {
+     EZoneNotificationState.channel(context, language != "en")
+     promise.resolve(null)
+ }
+
  @ReactMethod fun clearChatPush() = EZoneNotificationState.clear(context)
 
  @ReactMethod fun takeChatPushRoom(promise: Promise) {

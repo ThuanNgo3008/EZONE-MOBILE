@@ -1,5 +1,13 @@
 import { SESSION_STATES as S } from '../navigation/sessionContract';
 const id = value => typeof value === 'string' && !!value.trim();
+const registrationFields = ['fullname', 'email', 'majorCode', 'cohort', 'birthYear', 'interests', 'password'];
+export const safeRegistrationFields = fields => registrationFields.filter(field => fields?.includes?.(field));
+export function registrationErrorFields(response) {
+  const errors = response?.body?.errors;
+  if (response?.status !== 400 || !errors || typeof errors !== 'object' || Array.isArray(errors)) return [];
+  const keys = Object.keys(errors).map(key => key.replace(/^\$\./, '').toLowerCase());
+  return registrationFields.filter(field => keys.includes(field.toLowerCase()));
+}
 const result = (status, reason, extra = {}) =>
   Object.freeze({ status, reason, ...extra });
 const unavailable = reason =>

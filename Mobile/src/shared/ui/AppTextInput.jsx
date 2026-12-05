@@ -2,6 +2,7 @@ import React, { forwardRef, useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 import { colors, interaction, radii, spacing, typography } from '../theme';
 import AppText from './AppText';
+import AppNotice from './AppNotice';
 
 /** Native props/ref plus label, helper/error copy and an optional in-field trailingAction. */
 const AppTextInput = forwardRef(function AppTextInput(
@@ -9,6 +10,7 @@ const AppTextInput = forwardRef(function AppTextInput(
     label,
     helperText,
     error,
+    invalid = false,
     disabled = false,
     editable = true,
     readOnly = false,
@@ -58,7 +60,7 @@ const AppTextInput = forwardRef(function AppTextInput(
         inputStyle,
         trailingAction && styles.withAction,
         focused && !blocked && { borderColor: colors.focusRing },
-        error && { borderColor: colors.error },
+        (error || invalid) && !focused && { borderColor: colors.feedbackOutline },
         blocked && {
           backgroundColor: colors.disabledContainer,
           color: colors.disabledForeground,
@@ -78,13 +80,7 @@ const AppTextInput = forwardRef(function AppTextInput(
         input
       )}
       {error ? (
-        <AppText
-          variant="bodyMedium"
-          color={colors.error}
-          accessibilityLiveRegion="polite"
-        >
-          {error}
-        </AppText>
+        <AppNotice inline>{error}</AppNotice>
       ) : helperText ? (
         <AppText variant="bodyMedium" color={colors.textSecondary}>
           {helperText}

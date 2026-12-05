@@ -10,10 +10,11 @@ internal static class FirebaseBearerSession
     private static readonly object AuthUnavailable = new();
     private static readonly object OutsideDemo = new();
     internal static readonly object ValidatedSessionKey = new();
+    internal static readonly object VerifiedEmailKey = new();
 
     internal sealed record Session(string Uid, DateTime AuthenticatedAt, DateTime ExpiresAt);
 
-    internal readonly record struct AccountStatus(DateTime? ValidAfter, bool Unavailable = false)
+    internal readonly record struct AccountStatus(DateTime? ValidAfter, bool Unavailable = false, bool EmailVerified = false)
     {
         public bool Allows(Session session) =>
             ValidAfter is DateTime cutoff && session.AuthenticatedAt >= cutoff;
@@ -64,6 +65,7 @@ internal static class FirebaseBearerSession
         else
         {
             context.HttpContext.Items[ValidatedSessionKey] = session;
+            context.HttpContext.Items[VerifiedEmailKey] = status.EmailVerified;
         }
     }
 
@@ -75,7 +77,7 @@ internal static class FirebaseBearerSession
         try
         {
             var user = await auth.GetUserAsync(uid, timeout.Token);
-            return user.Disabled ? default : new(user.TokensValidAfterTimestamp);
+            return user.Disabled ? default : new(user.TokensValidAfterTimestamp, EmailVerified: user.EmailVerified);
         }
         catch (FirebaseAuthException ex) when (ex.AuthErrorCode == AuthErrorCode.UserNotFound)
         {

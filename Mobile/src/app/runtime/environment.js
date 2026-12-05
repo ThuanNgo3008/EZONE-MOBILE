@@ -51,15 +51,29 @@ export function localEmulatorFetch(network) {
     const signIn =
       target.origin === 'https://identitytoolkit.googleapis.com' &&
       target.pathname === '/v1/accounts:signInWithPassword';
-    const reset =
+    const oob =
       target.origin === 'https://identitytoolkit.googleapis.com' &&
       target.pathname === '/v1/accounts:sendOobCode';
+    const lookup =
+      target.origin === 'https://identitytoolkit.googleapis.com' &&
+      target.pathname === '/v1/accounts:lookup';
     const refresh =
       target.origin === 'https://securetoken.googleapis.com' &&
       target.pathname === '/v1/token';
-    if (signIn || refresh || reset) {
+    if (signIn || refresh || oob || lookup) {
       if (target.search !== '?key=fake-api-key')
         throw new Error('local_destination_rejected');
+      // The test host signs emulator tokens for ASP.NET. Only the isolated Auth
+      // emulator accepts the original unsigned token, with the same payload.
+      if (lookup || oob) {
+        const body = JSON.parse(options.body);
+        if (lookup || body.requestType === 'VERIFY_EMAIL') {
+          const segments = typeof body.idToken === 'string' ? body.idToken.split('.') : [];
+          if (segments.length !== 3 || !/^[\w-]+$/.test(segments[1])) throw new Error('local_destination_rejected');
+          body.idToken = 'eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.' + segments[1] + '.';
+          options = { ...options, body: JSON.stringify(body) };
+        } else if (body.requestType !== 'PASSWORD_RESET') throw new Error('local_destination_rejected');
+      }
       const response = await network(
         'http://127.0.0.1:9099/' +
           (!refresh
@@ -68,7 +82,7 @@ export function localEmulatorFetch(network) {
           '?key=fake-api-key',
         options,
       );
-      if (reset || response.status !== 200) return response;
+      if (oob || lookup || response.status !== 200) return response;
       const body = JSON.parse(await response.text());
       const field = refresh ? 'id_token' : 'idToken';
       const exchanged = await network(

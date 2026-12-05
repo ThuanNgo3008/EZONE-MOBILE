@@ -115,11 +115,11 @@ test('push registration and revocation send only the authorized installation JSO
     installPrivateChatPorts: ports => { push = ports.authorizedPushRequest; },
   });
   await h.adapter.signIn(input);
-  const path = '/firebase-chat-push';
+  const pushPath = '/firebase-chat-push';
   const installation = { token: 'fixture-fcm-token', binding: 'fixture-binding' };
   const body = { ...installation, language: 'vi', uid: 'another-user' };
-  await expect(push({ method: 'PUT', path, body })).resolves.toMatchObject({ status: 204 });
-  await expect(push({ method: 'DELETE', path, body })).resolves.toMatchObject({ status: 204 });
+  await expect(push({ method: 'PUT', path: pushPath, body })).resolves.toMatchObject({ status: 204 });
+  await expect(push({ method: 'DELETE', path: pushPath, body })).resolves.toMatchObject({ status: 204 });
   const [, , put, remove] = h.fetchImpl.mock.calls.map(([, options]) => options);
   expect(put.headers).toMatchObject({ 'Content-Type': 'application/json', Authorization: 'Bearer fixture-id-a' });
   expect(JSON.parse(put.body)).toEqual({ ...installation, language: 'vi' });
@@ -623,7 +623,7 @@ test('only a current registration receipt permits restricted, memory-only verifi
         verificationEmailSent: false,
       }),
       auth(),
-      response(200, { success: true }),
+      response(200, { users: [{ localId: 'a', emailVerified: true }] }),
       renewed(),
       me(),
     ),
@@ -644,7 +644,7 @@ test('only a current registration receipt permits restricted, memory-only verifi
   );
   expect(h.stored()).toBe('fixture-rotated-a');
   expect(h.fetchImpl.mock.calls[2][0]).toMatch(
-    /firebase-auth\/sync-verification$/,
+    /accounts:lookup\?key=/,
   );
 });
 
@@ -676,27 +676,49 @@ test('no receipt means no provisional flow or Firebase request', async () => {
   expect(h.fetchImpl).not.toHaveBeenCalled();
 });
 
-test('ambiguous verification-sync 400 stays restricted and does not assume verification success', async () => {
+test('Firebase lookup false or unavailable stays in verification', async () => {
   const h = harness({
     fetchImpl: queue(
-      response(200, {
-        userId: 'a',
-        emailVerificationRequired: true,
-        verificationEmailSent: true,
-      }),
       auth(),
-      response(400, { success: false, message: 'Unavailable or unverified' }),
+      response(403, { code: 'email_verification_required', userId: 'a' }),
+      response(200, { users: [{ localId: 'a', emailVerified: false }] }),
+      response(503, {}),
     ),
   });
-  await h.adapter.register(input);
-  await h.adapter.signIn(input, { registrationVerification: true });
+  await h.adapter.signIn(input);
   expect(await h.adapter.refreshVerificationStatus()).toMatchObject({
-    status: S.RESTORE_UNAVAILABLE,
+    status: S.VERIFICATION_REQUIRED,
     reason: 'verification_unresolved',
   });
-  expect(h.storage.saveToken).not.toHaveBeenCalled();
+  expect(await h.adapter.refreshVerificationStatus()).toMatchObject({
+    status: S.VERIFICATION_REQUIRED,
+    reason: 'verification_status_unavailable',
+  });
+  expect(h.fetchImpl).toHaveBeenCalledTimes(4);
 });
 
+test('a pending account can restore and request Firebase mail without sending an email address', async () => {
+  const pending = response(403, { code: 'email_verification_required', userId: 'a' });
+  const first = harness({ fetchImpl: queue(auth(), pending) });
+  expect((await first.adapter.signIn(input)).status).toBe(S.VERIFICATION_REQUIRED);
+  expect(first.stored()).toBe('fixture-refresh-a');
+  first.adapter.dispose();
+  const restored = harness({
+    initial: first.stored(),
+    fetchImpl: queue(renewed(), pending, response(400, {}), response(200, { email: input.email })),
+  });
+  expect((await restored.adapter.restoreSession()).status).toBe(S.VERIFICATION_REQUIRED);
+  expect((await restored.adapter.sendVerificationEmail('vi')).reason).toBe('verification_send_failed');
+  const work = restored.adapter.sendVerificationEmail('vi');
+  expect(restored.adapter.sendVerificationEmail('vi')).toBe(work);
+  expect((await work).reason).toBe('verification_email_sent');
+  const [url, options] = restored.fetchImpl.mock.calls[3];
+  expect(url).toMatch(/accounts:sendOobCode\?key=/);
+  expect(JSON.parse(options.body)).toEqual({ requestType: 'VERIFY_EMAIL', idToken: 'fixture-renewed-a' });
+  expect(options.headers['X-Firebase-Locale']).toBe('vi');
+  expect((await restored.adapter.sendVerificationEmail('en')).reason).toBe('verification_throttled');
+  expect(restored.fetchImpl).toHaveBeenCalledTimes(4);
+});
 test('disposal invalidates pending requests, removes timers/subscriptions and preserves persisted credentials', async () => {
   const h = harness({ fetchImpl: queue(auth(), me()) });
   const listener = jest.fn();

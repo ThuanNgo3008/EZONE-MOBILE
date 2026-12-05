@@ -151,7 +151,7 @@ export default function ChatRoomListScreen({
             : typeof error === 'string' && error !== t('chat.error') ? error : t('chat.inboxError')}
         </ChatFeedback>
       ) : null}
-      {loading && !rooms.length && !retrying ? (
+      {loading && !rooms.length && !retrying && !error && !pageError ? (
         <View style={styles.feedback}>
           <ActivityIndicator color={colors.primary} />
           <AppText color={colors.textSecondary} style={styles.empty}>

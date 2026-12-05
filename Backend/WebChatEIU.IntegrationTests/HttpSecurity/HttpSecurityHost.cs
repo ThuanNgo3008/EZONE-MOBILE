@@ -62,7 +62,6 @@ internal sealed partial class HttpSecurityHost(AuthWorkflowTestData data) : IAsy
         builder.Services.AddSingleton(data.Database);
         builder.Services.AddSingleton(data.Auth);
         builder.Services.AddHttpContextAccessor();
-        builder.Services.AddSingleton<IEmailService>(data.Email);
         Program.AddApiServices(builder.Services);
         if (demoAccounts is not null) builder.Services.AddSingleton(demoAccounts);
         if (callingEnabled || androidBridge && Environment.GetEnvironmentVariable("EZONE_LOCAL_CALLING") == "1")

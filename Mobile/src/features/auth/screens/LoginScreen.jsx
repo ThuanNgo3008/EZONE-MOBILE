@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import EntryLayout from '../components/EntryLayout';
 import PasswordInput from '../components/PasswordInput';
 import BannedSupportPanel from '../components/BannedSupportPanel';
-import { AppText, AppButton, AppTextInput } from '../../../shared/ui';
+import { AppNotice, AppText, AppButton, AppTextInput } from '../../../shared/ui';
 import { colors } from '../../../shared/theme';
 import { useTranslation } from '../../../shared/i18n';
 /** onSubmit receives form values only; caller owns loading/error and real session outcomes. */
@@ -69,6 +69,8 @@ export default function LoginScreen({
     setResetResult(null);
     setResetMode(!resetMode);
   };
+  const missing = validation === 'shell.required';
+  const emailError = (resetMode ? resetResult : validation) === 'shell.emailError';
   return (
     <EntryLayout
       title={t(resetMode ? 'login.resetTitle' : 'login.title')}
@@ -80,7 +82,15 @@ export default function LoginScreen({
       <AppTextInput
         label={t('shell.email')}
         value={email}
-        onChangeText={setEmail}
+        onChangeText={value => {
+          setEmail(value);
+          if (emailError) {
+            if (resetMode) setResetResult(null);
+            else setValidation(null);
+          } else if (!resetMode && missing && value.trim() && password) setValidation(null);
+        }}
+        error={emailError ? t('shell.emailError') : undefined}
+        invalid={!resetMode && missing && !email.trim()}
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType="email-address"
@@ -89,13 +99,10 @@ export default function LoginScreen({
       />
       {resetMode ? (
         <>
-          {resetResult ? (
-            <AppText
-              color={resetResult === 'login.resetSent' ? colors.textSecondary : colors.error}
-              accessibilityLiveRegion="polite"
-            >
+          {resetResult && !emailError ? (
+            <AppNotice tone={resetResult === 'login.resetSent' ? 'info' : 'error'}>
               {t(resetResult)}
-            </AppText>
+            </AppNotice>
           ) : null}
           <AppButton title={t('login.sendReset')} loading={resetPending} onPress={resetPassword} />
           <AppButton title={t('welcome.login')} variant="text" disabled={resetPending} onPress={toggleReset} />
@@ -105,17 +112,17 @@ export default function LoginScreen({
       <PasswordInput
         label={t('shell.password')}
         value={password}
-        onChangeText={setPassword}
+        onChangeText={value => {
+          setPassword(value);
+          if (missing && email.trim() && value) setValidation(null);
+        }}
         autoCapitalize="none"
         autoCorrect={false}
         autoComplete="current-password"
         editable={!loading}
+        invalid={missing && !password}
       />
-      {validation || error ? (
-        <AppText color={colors.error} accessibilityLiveRegion="polite">
-          {validation ? t(validation) : error}
-        </AppText>
-      ) : null}
+      <AppNotice>{missing ? t(validation) : !emailError ? error : undefined}</AppNotice>
       {!onSubmit ? (
         <AppText color={colors.textSecondary}>{t('shell.pending')}</AppText>
       ) : null}

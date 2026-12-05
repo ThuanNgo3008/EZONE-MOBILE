@@ -36,16 +36,6 @@ namespace WebChatEIU.Controllers
                     message = "Account created successfully.",
                     userId = uid,
                     emailVerificationRequired = true,
-                    verificationEmailSent = true
-                });
-            }
-            catch (VerificationEmailDeliveryException ex)
-            {
-                return Ok(new
-                {
-                    message = "Account created, but verification email could not be sent.",
-                    userId = ex.UserId,
-                    emailVerificationRequired = true,
                     verificationEmailSent = false
                 });
             }
@@ -64,7 +54,7 @@ namespace WebChatEIU.Controllers
         }
 
 
-        [Authorize(Policy = "FirebaseUser")]
+        [Authorize(Policy = FirebaseAccessPolicy.Onboarding)]
         [HttpPost("sync-verification")]
         public async Task<IActionResult> SyncVerification()
         {
@@ -103,46 +93,6 @@ namespace WebChatEIU.Controllers
             {
                 success = true,
                 message = "Account activated successfully."
-            });
-        }
-
-        [HttpPost("resend-verification")]
-        [EnableRateLimiting("ResendVerification")]
-        public async Task<IActionResult> ResendVerification([FromBody] ResendVerificationEmailDto dto)
-        {
-            try
-            {
-                if (_demoAccounts?.Allows(dto.Email) != false)
-                    await _authService.ResendVerificationEmailAsync(dto.Email);
-            }
-            catch (FirebaseAuthException)
-            {
-                // Không tiết lộ email có tồn tại hay không.
-            }
-            catch (Exception ex)
-            {
-                // Chẩn đoán tạm thời: chỉ ghi tên loại lỗi.
-                var logPath = System.IO.Path.Combine(
-                    System.IO.Path.GetTempPath(),
-                    "ezone-resend-diagnostic.log");
-
-                var diagnostic =
-                    $"{DateTimeOffset.Now:O} " +
-                    $"Exception={ex.GetType().FullName} " +
-                    $"Inner={ex.InnerException?.GetType().FullName ?? "none"}" +
-                    Environment.NewLine;
-
-                System.IO.File.AppendAllText(logPath, diagnostic);
-
-                return StatusCode(500, new
-                {
-                    code = "verification_delivery_failed"
-                });
-            }
-
-            return Ok(new
-            {
-                message = "If the account exists and is not verified, a verification email will be sent."
             });
         }
 

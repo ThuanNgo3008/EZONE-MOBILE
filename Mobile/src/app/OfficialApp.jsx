@@ -25,6 +25,7 @@ const routes = Object.freeze({
   ...MATCHING_ROUTE_COMPONENTS,
 });
 const loginIssue = {
+  auth_sign_in_rejected: 'login.credentialsError',
   outside_demo: 'delivery.outsideDemo',
   eiu_required: 'delivery.eiuRequired',
   profile_missing: 'delivery.profileMissing',
@@ -109,8 +110,21 @@ function ApplicationNavigation({ ports, navigation }) {
   const [profileError, setProfileError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [supportStatus, setSupportStatus] = useState(null);
-  const [resending, setResending] = useState(false);
-  const resendPending = useRef(false);
+  const [resendFeedback, setResendFeedback] = useState(null);
+  const [cooldownTime, setCooldownTime] = useState(0);
+  const retryAt = resendFeedback?.accountKey === session.accountKey ? resendFeedback?.retryAt : 0;
+  useEffect(() => {
+    if (!retryAt || session.status !== 'verificationRequired') return;
+    const time = Date.now();
+    setCooldownTime(time);
+    if (time >= retryAt) return;
+    const timer = setInterval(() => {
+      const tick = Date.now();
+      setCooldownTime(tick);
+      if (tick >= retryAt) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryAt, session.status]);
   const refreshProfile = async () => {
     if (!scope) return;
     try {
@@ -124,18 +138,13 @@ function ApplicationNavigation({ ports, navigation }) {
         setProfileError(true);
     }
   };
-  const email = useRef(null);
   useEffect(() => {
     setProfile(null);
     setProfileError(false);
     setSaving(false);
     setAuthError(false);
     setSupportStatus(null);
-    setResending(false);
   }, [scope, session.status]);
-  useEffect(() => {
-    if (session.status === 'signedOut') email.current = null;
-  }, [session.status]);
   useEffect(() => {
     if (!scope) return;
     refreshProfile();
@@ -150,9 +159,22 @@ function ApplicationNavigation({ ports, navigation }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, integration]);
   const moderation = data.moderation;
+  const sendVerification = async () => {
+    const { accountKey } = integration.session.getSnapshot();
+    const result = await actions.sendVerificationEmail(language);
+    const current = integration.session.getSnapshot();
+    if (current.accountKey !== accountKey || current.status !== 'verificationRequired') return;
+    const key = result.reason === 'verification_email_sent' ? 'verification.resendRequested'
+      : result.reason === 'verification_throttled' ? 'verification.resendThrottled'
+      : 'verification.resendFailed';
+    setCooldownTime(Date.now());
+    setResendFeedback({ accountKey, key, retryAt: result.retryAt });
+  };
   const bindings = ({ route, navigate }) => {
     const name = route.name,
       roomId = route.params?.roomId;
+    if (name === ROUTES.SPLASH && reason === 'verification_unresolved')
+      return { notice: t('verification.notVerified') };
     if (name === SUPPORT_ROUTES.REPORTS)
       return isCurrent()
         ? { loadReports: options => integration.store.listMyReports(options) }
@@ -209,7 +231,6 @@ function ApplicationNavigation({ ports, navigation }) {
           : undefined,
         onSubmit: async input => {
           setAuthError(false);
-          email.current = input.email;
           const result = await actions.signIn(input);
           setAuthError(!result.accepted || !['authenticated', 'verificationRequired'].includes(result.status)
             ? loginIssue[result.reason] || true : false);
@@ -232,73 +253,42 @@ function ApplicationNavigation({ ports, navigation }) {
             !result.accepted ||
             result.reason !== 'registration_requires_verification'
           ) {
-            setAuthError(result.reason === 'email_already_registered'
-              ? 'register.duplicateEmail'
-              : result.reason === 'registration_not_allowed'
+            if (result.reason !== 'email_already_registered' && !result.registrationFields?.length)
+              setAuthError(result.reason === 'registration_not_allowed'
                 ? 'register.notAllowed'
-                : true);
-            return;
+                : loginIssue[result.reason] || true);
+            return result;
           }
-          email.current = input.email;
-          const signed = await actions.signIn(
-            { email: input.email, password: input.password },
-            { registrationVerification: true },
-          );
-          if (
-            signed.status !== 'verificationRequired' &&
-            signed.status !== 'authenticated'
-          )
-            setAuthError(true);
+          const signed = await actions.signIn({ email: input.email, password: input.password });
+          if (signed.accepted && signed.status === 'verificationRequired')
+            await sendVerification();
+          else if (signed.status !== 'authenticated') setAuthError(true);
         },
       };
-    if (name === ROUTES.EMAIL_VERIFICATION)
+    if (name === ROUTES.EMAIL_VERIFICATION) {
+      const resendResult = resendFeedback?.accountKey === session.accountKey
+        ? resendFeedback : null;
+      const cooldown = retryAt ? Math.max(0, Math.ceil((retryAt - cooldownTime) / 1000)) : null;
       return {
         onBack: actions.signOut,
-        onRefresh: actions.refreshVerificationStatus,
+        onRefresh: () => {
+          setAuthError(false);
+          setResendFeedback(previous => previous && { ...previous, key: null });
+          return actions.refreshVerificationStatus();
+        },
         busyAction: pendingOperations.includes('refreshVerificationStatus')
-          ? 'refresh'
-          : resending
-          ? 'resend'
-          : null,
-        onResend: email.current
-          ? async () => {
-              if (resendPending.current) return;
-              const targetEmail = email.current;
-              resendPending.current = true;
-              setResending(true);
-              setAuthError(false);
-              try {
-                const response = await ports.fetchImpl(
-                  ports.environment.backend +
-                    '/api/firebase-auth/resend-verification',
-                  {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email: targetEmail }),
-                  },
-                );
-                if (response.status !== 200)
-                  throw new Error('resend_unavailable');
-              } catch {
-                if (
-                  email.current === targetEmail &&
-                  integration.session.getSnapshot().status ===
-                    'verificationRequired'
-                )
-                  setAuthError(true);
-              } finally {
-                resendPending.current = false;
-                if (
-                  email.current === targetEmail &&
-                  integration.session.getSnapshot().status ===
-                    'verificationRequired'
-                )
-                  setResending(false);
-              }
-            }
-          : undefined,
-        error: authError || error ? t('delivery.authError') : undefined,
+          ? 'refresh' : pendingOperations.includes('sendVerificationEmail') ? 'resend' : null,
+        onResend: actions.sendVerificationEmail ? sendVerification : undefined,
+        resendCooldownSeconds: cooldown,
+        resendCooldownTotalSeconds: 60,
+        notice: resendResult?.key === 'verification.resendRequested'
+          ? t(resendResult.key)
+          : reason === 'verification_unresolved' ? t('verification.notVerified') : undefined,
+        error: resendResult?.key && resendResult.key !== 'verification.resendRequested'
+          ? t(resendResult.key)
+          : error && reason !== 'verification_unresolved' ? t('verification.statusFailed') : undefined,
       };
+    }
     if (name === ROUTES.LOGOUT_CONFIRMATION)
       return { onConfirm: signOut, loading: isPending };
     if (name === ROUTES.MY_PROFILE || name === ROUTES.EDIT_PROFILE)

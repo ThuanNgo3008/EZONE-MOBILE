@@ -72,6 +72,19 @@ test('local authentication exchanges actual emulator response and does not call 
     network.mock.calls.every(([url]) => url.startsWith('http://127.0.0.1:')),
   ).toBe(true);
 });
+test.each(['lookup', 'sendOobCode'])('local verification %s uses only the Auth emulator', async action => {
+  const network = jest.fn().mockResolvedValue({status: 200});
+  const options = {method: 'POST', body: JSON.stringify({
+    idToken: 'signed.fixturePayload.signature',
+    ...(action === 'sendOobCode' ? {requestType: 'VERIFY_EMAIL'} : {}),
+  })};
+  await localEmulatorFetch(network)(
+    'https://identitytoolkit.googleapis.com/v1/accounts:' + action + '?key=fake-api-key', options);
+  expect(network).toHaveBeenCalledTimes(1);
+  expect(network.mock.calls[0][0]).toBe(
+    'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:' + action + '?key=fake-api-key');
+  expect(JSON.parse(network.mock.calls[0][1].body).idToken).toMatch(/\.fixturePayload\.$/);
+});
 test.each([
   'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=real',
   'https://external.invalid/api',

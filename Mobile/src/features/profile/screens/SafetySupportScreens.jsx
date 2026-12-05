@@ -11,6 +11,7 @@ export function SafetySupportScreen({ onBack, onReports, onAppeals }) {
   return (
     <PresentationScreen
       title={t('support.title')}
+      whiteSurface
       showHero={false}
       onBack={onBack}
     >

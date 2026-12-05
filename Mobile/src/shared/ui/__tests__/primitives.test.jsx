@@ -1,7 +1,7 @@
 /* eslint-env jest */
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { AppText, AppButton, AppTextInput, AppCard, ScreenContainer } from '..';
+import { AppNotice, AppText, AppButton, AppTextInput, AppCard, ScreenContainer } from '..';
 import { colors, theme } from '../../theme';
 
 // Host stand-ins isolate component JS; these do not test native layout or insets.
@@ -16,6 +16,12 @@ jest.mock('react-native', () => ({
 }));
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaView: 'SafeAreaView',
+}));
+jest.mock('react-native-svg', () => ({
+  __esModule: true,
+  default: 'Svg',
+  Circle: 'Circle',
+  Path: 'Path',
 }));
 let tree;
 const flatten = styles =>
@@ -282,5 +288,23 @@ test.each(['Use your student email', 'Vui lòng kiểm tra thông tin'])(
       .findAllByType('Text')
       .find(node => node.props.children === error);
     expect(visible.props.accessibilityLiveRegion).toBe('polite');
+    expect(flatten(visible.props.style).color).toBe(colors.feedbackText);
   },
 );
+
+test('recoverable and danger notices use different tones with scalable, announced text', () => {
+  const root = render(
+    <>
+      <AppNotice>Không thể tải cuộc trò chuyện.</AppNotice>
+      <AppNotice tone="danger">Account banned.</AppNotice>
+    </>,
+  );
+  const [error, danger] = root.findAllByType('Text');
+  expect(flatten(error.props.style).color).toBe(colors.feedbackText);
+  expect(flatten(danger.props.style).color).toBe(colors.error);
+  for (const notice of [error, danger]) {
+    expect(notice.props.accessibilityLiveRegion).toBe('polite');
+    expect(notice.props.allowFontScaling).toBe(true);
+    expect(notice.props.numberOfLines).toBeUndefined();
+  }
+});

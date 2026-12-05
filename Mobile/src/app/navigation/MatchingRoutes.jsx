@@ -4,7 +4,7 @@ import { ROUTES, NAVIGATORS, TABS } from './routes';
 import { useChatUI } from '../../features/chat/integration/ChatUIProvider';
 import { roomScope } from '../../features/chat/components/presentationAccess';
 import MatchingExperience from '../../features/matching/integration/MatchingExperience';
-import { AppText, ScreenContainer } from '../../shared/ui';
+import { AppNotice, ScreenContainer } from '../../shared/ui';
 import { useTranslation } from '../../shared/i18n';
 
 function MatchingRoute({ route, navigation, selectedAnimal }) {
@@ -215,7 +215,7 @@ function MatchingRoute({ route, navigation, selectedAnimal }) {
   if (!matching || !scope || !aligned)
     return (
       <ScreenContainer>
-        <AppText>{t('chat.accessUnavailable')}</AppText>
+        <AppNotice>{t('chat.accessUnavailable')}</AppNotice>
       </ScreenContainer>
     );
   return (
@@ -230,7 +230,7 @@ function MatchingRoute({ route, navigation, selectedAnimal }) {
         }}
       />
       {failure ? (
-        <AppText accessibilityLiveRegion="polite">{t('chat.error')}</AppText>
+        <AppNotice>{t('chat.error')}</AppNotice>
       ) : null}
     </>
   );

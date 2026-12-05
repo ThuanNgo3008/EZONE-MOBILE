@@ -1,6 +1,6 @@
 import React from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
-import { AppText, AppButton, ScreenContainer } from '../../../shared/ui';
+import { AppNotice, AppText, AppButton, ScreenContainer } from '../../../shared/ui';
 import { colors, spacing } from '../../../shared/theme';
 import { useTranslation } from '../../../shared/i18n';
 import ChatTranscript from '../components/ChatTranscript';
@@ -54,12 +54,12 @@ export default function ChatHistoryScreen({
             </View>
           ) : null}
           {error ? (
-            <AppText color={colors.error} accessibilityLiveRegion="polite">
+            <AppNotice>
               {typeof error === 'string' ? error : t('chat.error')}
-            </AppText>
+            </AppNotice>
           ) : null}
           {!usable && !loading && !error ? (
-            <AppText>{t('history.unavailable')}</AppText>
+            <AppNotice tone="info">{t('history.unavailable')}</AppNotice>
           ) : null}
           {(error || !usable) && onRetry ? (
             <AppButton

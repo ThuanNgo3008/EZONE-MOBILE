@@ -1,5 +1,6 @@
 import { SESSION_STATES as S } from '../navigation/sessionContract';
 import { sessionBranch } from '../navigation/integration';
+import { safeRegistrationFields } from './responses';
 
 // Deliberately whitelist adapter categories, never raw exception/server messages.
 const REASONS = new Set([
@@ -28,6 +29,10 @@ const REASONS = new Set([
   'verification_required',
   'eligibility_recheck_required',
   'verification_unresolved',
+  'verification_status_unavailable',
+  'verification_email_sent',
+  'verification_throttled',
+  'verification_send_failed',
   'verification_endpoint_unavailable',
   'invalid_verification_response',
   'no_credentials',
@@ -100,6 +105,10 @@ export function safeReceipt(raw) {
     ...(['Pending','Approved','Denied'].includes(raw.accountAppealStatus) ? { accountAppealStatus: raw.accountAppealStatus } : {}),
     status: raw.status,
     reason: safeReason(raw.reason),
+    ...(Array.isArray(raw.registrationFields) ? {
+      registrationFields: Object.freeze(safeRegistrationFields(raw.registrationFields)),
+    } : {}),
+    ...(Number.isFinite(raw.retryAt) && raw.retryAt > 0 ? { retryAt: raw.retryAt } : {}),
     ...(typeof raw.cleanupComplete === 'boolean'
       ? { cleanupComplete: raw.cleanupComplete }
       : {}),

@@ -344,7 +344,7 @@ test('registration-bound verification remains restricted until renewal and eligi
         verificationEmailSent: false,
       }),
       auth(),
-      response(200, { success: true }),
+      response(200, { users: [{ localId: 'a', emailVerified: true }] }),
       renew(),
       me(),
     ),

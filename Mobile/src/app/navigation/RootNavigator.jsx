@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { AppText, AppButton } from '../../shared/ui';
+import { AppNotice, AppButton } from '../../shared/ui';
 import { useTranslation } from '../../shared/i18n';
 import { ROUTES, NAVIGATORS, SUPPORT_ROUTES } from './routes';
 import AppealsScreen from '../../features/profile/screens/AppealsScreen';
@@ -57,17 +57,21 @@ function AppealsRoute({ route, navigation }) {
   );
 }
 function BootstrapRoute() {
-  const { session, sessionActions } = useNavigationIntegration();
+  const { session, sessionActions, getScreenProps } = useNavigationIntegration();
   const { language } = useTranslation();
   const Splash = SCREEN_COMPONENTS[ROUTES.SPLASH];
+  const unavailable = session.status === SESSION_STATES.RESTORE_UNAVAILABLE;
+  const notice = unavailable
+    ? getScreenProps?.({ route: { name: ROUTES.SPLASH }, session })?.notice
+    : undefined;
   return (
     <View style={styles.root}>
       <Splash />
-      {session.status === SESSION_STATES.RESTORE_UNAVAILABLE ? (
+      {unavailable ? (
         <View style={styles.notice}>
-          <AppText accessibilityLiveRegion="polite">
-            {navigationCopy(language, 'restore')}
-          </AppText>
+          <AppNotice tone={notice ? 'info' : 'error'}>
+            {notice || navigationCopy(language, 'restore')}
+          </AppNotice>
           <AppButton
             title={navigationCopy(language, 'retry')}
             onPress={sessionActions.retry}

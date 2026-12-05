@@ -44,6 +44,7 @@ export function createSessionChatIntegration({
   });
   const api = createChatApi({
     authorizedRequest: ports.authorizedRequest,
+    authorizedNicknameRequest: ports.authorizedNicknameRequest,
     authorizedReadReceiptRequest: ports.authorizedReadReceiptRequest,
     authorizedSharingRequest: sharingIO
       ? ports.authorizedSharingRequest

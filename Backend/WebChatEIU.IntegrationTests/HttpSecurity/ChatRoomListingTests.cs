@@ -50,14 +50,77 @@ public sealed class ChatRoomListingTests
         Assert.Equal("Anonymous Fox", room.GetProperty("partnerNickname").GetString());
         Assert.Equal(CreatedAt, room.GetProperty("createdAt").GetDateTime());
         Assert.Equal(CreatedAt, room.GetProperty("lastActivityAt").GetDateTime());
-        Assert.Equal(new[] { "createdAt", "lastActivityAt", "lastMessageAt", "lastMessageRecalled", "lastMessageSenderRole",
-                "lastMessageText", "myRole", "partnerNickname", "revealAvailable", "roomId", "status", "unreadCount" },
+        Assert.Equal(new[] { "conversationCode", "createdAt", "lastActivityAt", "lastMessageAt", "lastMessageRecalled", "lastMessageSenderRole",
+                "lastMessageText", "myRole", "partnerNickname", "privateNickname", "revealAvailable", "roomId", "status", "unreadCount" },
             room.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal));
         Assert.DoesNotContain(partner.Uid, room.GetRawText());
         Assert.DoesNotContain("Private Person", room.GetRawText());
         Assert.DoesNotContain("private@example.invalid", room.GetRawText());
         Assert.DoesNotContain("private purpose", room.GetRawText());
         Assert.Equal(JsonValueKind.Null, page.GetProperty("nextCursor").ValueKind);
+    }
+
+    [Fact]
+    public async Task ConversationCodesPersistAndNicknamesBelongOnlyToTheAuthorizedOwner()
+    {
+        await using var scenario = new Scenario();
+        await scenario.Host.StartAsync();
+        var member = await scenario.SignInAsync();
+        var partner = await scenario.SignInAsync();
+        var outsider = await scenario.SignInAsync();
+        var first = await scenario.SeedRoomAsync(member.Uid, partner.Uid, "first");
+        var second = await scenario.SeedRoomAsync(member.Uid, partner.Uid, "second");
+        var labels = scenario.Data.Database.Collection("chatConversationLabels");
+        await labels.Document(member.Uid).SetAsync(new Dictionary<string, object>
+        {
+            ["LastCode"] = 1, ["Codes"] = new Dictionary<string, long> { [first.Id] = 1 }
+        });
+        await labels.Document(partner.Uid).SetAsync(new Dictionary<string, object>
+        {
+            ["LastCode"] = 18, ["Codes"] = new Dictionary<string, long> { [first.Id] = 18 },
+            ["Nicknames"] = new Dictionary<string, string> { [first.Id] = "Biệt danh từ trước" }
+        });
+        // Both peers can be the first caller, with different legacy codes (01 and 0J).
+        var pages = await Task.WhenAll(ReadPageAsync(scenario, member.Token), ReadPageAsync(scenario, partner.Token));
+        var initial = pages[0].GetProperty("rooms").EnumerateArray()
+            .ToDictionary(item => item.GetProperty("roomId").GetString()!, item => item.GetProperty("conversationCode").GetString());
+        Assert.Equal(2, initial.Values.Distinct().Count());
+        foreach (var other in pages[1].GetProperty("rooms").EnumerateArray())
+            Assert.Equal(initial[other.GetProperty("roomId").GetString()!], other.GetProperty("conversationCode").GetString());
+        Assert.All(initial.Values, code => Assert.Matches("^[A-HJKMNP-Z2-9]{2,13}$", code!));
+        Assert.Equal(initial[first.Id], (await first.GetSnapshotAsync()).GetValue<string>("ConversationCode"));
+        Assert.Equal(CreatedAt, (await first.GetSnapshotAsync()).GetValue<Timestamp>("UpdatedAt").ToDateTime());
+        var path = $"{Route}/{first.Id}/nickname";
+        var nickname = new { nickname = "Bạn học Java" };
+        using var unauthorized = await scenario.Host.SendAsync(HttpMethod.Put, path, outsider.Token, nickname);
+        Assert.Equal(HttpStatusCode.NotFound, unauthorized.StatusCode);
+        using var saved = await scenario.Host.SendAsync(HttpMethod.Put, path, member.Token, nickname);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var result = await saved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Bạn học Java", result.GetProperty("privateNickname").GetString());
+        Assert.Equal(initial[first.Id], result.GetProperty("conversationCode").GetString());
+        var partnerPage = await ReadPageAsync(scenario, partner.Token);
+        Assert.DoesNotContain("Bạn học Java", partnerPage.GetRawText());
+        Assert.Contains(partnerPage.GetProperty("rooms").EnumerateArray(), item =>
+            item.GetProperty("roomId").GetString() == first.Id &&
+            item.GetProperty("privateNickname").GetString() == "Biệt danh từ trước");
+
+        await first.UpdateAsync(new Dictionary<string, object> {
+            ["Status"] = "Closed", ["InboxAt"] = Timestamp.FromDateTime(CreatedAt.AddDays(2))
+        });
+        using var history = await scenario.Host.SendAsync(HttpMethod.Get, $"/api/firebase-chat-messages/{first.Id}", partner.Token);
+        Assert.Equal(HttpStatusCode.OK, history.StatusCode);
+        using var details = await scenario.Host.SendAsync(HttpMethod.Get, $"{Route}/{first.Id}", partner.Token);
+        Assert.Equal(HttpStatusCode.OK, details.StatusCode);
+        Assert.Equal(initial[first.Id], (await details.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("conversationCode").GetString());
+        var reloaded = (await ReadPageAsync(scenario, member.Token)).GetProperty("rooms").EnumerateArray().ToArray();
+        Assert.All(reloaded, room => Assert.Equal(initial[room.GetProperty("roomId").GetString()!], room.GetProperty("conversationCode").GetString()));
+        Assert.Equal(JsonValueKind.Null, reloaded.Single(item => item.GetProperty("roomId").GetString() == second.Id).GetProperty("privateNickname").ValueKind);
+        Assert.Equal("Bạn học Java", reloaded.Single(item => item.GetProperty("roomId").GetString() == first.Id).GetProperty("privateNickname").GetString());
+        using var cleared = await scenario.Host.SendAsync(HttpMethod.Put, path, member.Token, new { nickname = "" });
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Equal(JsonValueKind.Null, (await cleared.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("privateNickname").ValueKind);
     }
 
     [Fact]
@@ -336,7 +399,10 @@ public sealed class ChatRoomListingTests
                     batch.Delete(room);
                 }
                 foreach (var user in users)
+                {
                     batch.Delete(database.Collection("matchSessions").Document(user));
+                    batch.Delete(database.Collection("chatConversationLabels").Document(user));
+                }
                 await batch.CommitAsync(timeout.Token);
             }
             finally

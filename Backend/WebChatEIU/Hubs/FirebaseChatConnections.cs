@@ -109,9 +109,10 @@ public sealed class FirebaseChatConnections(
                 account = await FirebaseBearerSession.GetAccountStatusAsync(auth, uid, budget.Token);
                 // Apply Auth denials before awaiting Firestore. A disconnected caller
                 // can cancel the profile read but cannot undo an observed revocation.
-                var rejected = sockets.Where(socket => !socket.IsOpen || !account.Allows(socket.Session)).ToArray();
+                var rejected = sockets.Where(socket => !socket.IsOpen || !account.EmailVerified || !account.Allows(socket.Session)).ToArray();
                 var eligible = sockets.Except(rejected).ToArray();
                 Invalidate(rejected);
+                if (!account.EmailVerified && !account.Unavailable) account = default;
                 if (account.ValidAfter.HasValue &&
                     !await IsEligibleProfileAsync(uid, budget.Token))
                 {

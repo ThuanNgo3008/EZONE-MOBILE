@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { usePreventRemove } from '@react-navigation/native';
-import { AppText, AppButton, ScreenContainer } from '../../shared/ui';
+import { AppNotice, AppButton, ScreenContainer } from '../../shared/ui';
 import { useTranslation } from '../../shared/i18n';
 import { ROUTES, NAVIGATORS, TABS } from './routes';
 import { SESSION_STATES } from './sessionContract';
@@ -131,7 +131,7 @@ export default function RouteScreen({ route, navigation, tabRoot = false }) {
   if (!valid || (isMatchingRoute(route.name) && !binding))
     return (
       <ScreenContainer>
-        <AppText>{navigationCopy(language, 'invalid')}</AppText>
+        <AppNotice>{navigationCopy(language, 'invalid')}</AppNotice>
         <AppButton
           title={navigationCopy(language, 'back')}
           onPress={back}
@@ -202,9 +202,9 @@ export default function RouteScreen({ route, navigation, tabRoot = false }) {
         </View>
       ) : null}
       {exitError ? (
-        <AppText accessibilityLiveRegion="polite" style={styles.error}>
-          {navigationCopy(language, 'pending')}
-        </AppText>
+        <View style={styles.error}>
+          <AppNotice>{navigationCopy(language, 'pending')}</AppNotice>
+        </View>
       ) : null}
     </View>
   );

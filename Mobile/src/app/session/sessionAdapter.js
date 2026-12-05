@@ -10,12 +10,14 @@ import {
 } from './sessionModel';
 import { createCredentialManager } from './credentialManager';
 import { createPrivateChatPorts } from './privateChatPorts';
+import { registrationErrorFields } from './responses';
 import { requestFirebasePasswordSignIn } from './firebaseAuthTransport';
 import { requestFirebaseSessionMe } from './meTransport';
 import {
   requestFirebaseRenewal,
   requestRegistration,
-  requestVerificationSync,
+  requestFirebaseVerification,
+  requestFirebaseAccountLookup,
 } from './sessionTransport';
 
 const nonblank = value => typeof value === 'string' && !!value.trim();
@@ -109,6 +111,8 @@ export function createFirebaseSessionAdapter({
   let disposed = false;
   let restoreBlocked = false;
   let cleanupProblem = false;
+  let verificationFlight;
+  let resendAt = 0;
   const listeners = new Set();
   const requests = new Set();
   const current = ctx =>
@@ -278,7 +282,8 @@ export function createFirebaseSessionAdapter({
         ctx.ticket,
         failure('access_expired'),
       );
-    } else if (nextCandidate && (eligible || persistRenewal)) {
+    } else if (nextCandidate && (eligible || persistRenewal ||
+      (result.state.status === S.VERIFICATION_REQUIRED && !nextCandidate.provisional))) {
       try {
         const saved = await credentials.saveIfCurrent(
           nextCandidate.refreshToken,
@@ -433,6 +438,8 @@ export function createFirebaseSessionAdapter({
     if (identity) {
       abortRequests();
       stopTimer();
+      verificationFlight = null;
+      resendAt = 0;
       candidate = null;
       restoreBlocked = true;
       clearing = credentials.invalidateAndClear();
@@ -550,45 +557,80 @@ export function createFirebaseSessionAdapter({
           ? transportFailure(response)
           : { type: 'registrationResponse', response },
       );
+      const fields = out.reason === 'registration_rejected' ? registrationErrorFields(response) : [];
       return out.accepted && state.registration
         ? receipt(true, {
             verificationEmailSent: state.registration.verificationEmailSent,
           })
-        : out;
+        : fields.length ? receipt(false, { registrationFields: fields }) : out;
     });
   }
   function refreshVerificationStatus() {
-    if (!candidate)
+    if (!candidate || state.status !== S.VERIFICATION_REQUIRED)
       return Promise.resolve(receipt(false, { reason: 'session_unavailable' }));
     return coordinate(O.VERIFY, async ctx => {
-      const response = backendStatus(
-        await request(ctx, requestVerificationSync, {
-          baseUrl,
-          idToken: candidate.idToken,
-        }),
-      );
-      const out = await finish(
-        ctx,
-        response.transportError
-          ? transportFailure(response)
-          : { type: 'verificationResponse', response },
-      );
-      if (!out.accepted || !current(ctx)) return out;
-      if (
-        (response.status === 200 && response.body?.success === true) ||
-        response.status === 401
-      ) {
-        if (!phase(ctx, O.REFRESH)) return receipt(false);
-        return renew(ctx, candidate.refreshToken, candidate.subject);
+      const { idToken, subject, refreshToken, expiresAt } = candidate;
+      const renewForEligibility = async () => {
+        const outcome = await finish(ctx, { type: 'verificationPending', recheck: true });
+        if (!outcome.accepted || !phase(ctx, O.REFRESH)) return receipt(false);
+        return renew(ctx, refreshToken, subject);
+      };
+      if (now() >= expiresAt) {
+        return renewForEligibility();
       }
-      return out;
+      const response = await request(ctx, requestFirebaseAccountLookup, { apiKey, idToken });
+      if (!current(ctx)) return receipt(false);
+      const user = response.body?.users?.[0];
+      const expired = ['INVALID_ID_TOKEN', 'TOKEN_EXPIRED'].includes(response.body?.error?.message);
+      const valid = response.status === 200 && Array.isArray(response.body?.users) &&
+        response.body.users.length === 1 &&
+        user?.localId === subject && typeof user.emailVerified === 'boolean' && user.disabled !== true;
+      if (expired || (valid && user.emailVerified)) {
+        return renewForEligibility();
+      }
+      return finish(ctx, { type: 'verificationPending', unavailable: !valid });
     });
+  }
+  function sendVerificationEmail(language) {
+    if (disposed || restoreBlocked || !candidate || state.status !== S.VERIFICATION_REQUIRED)
+      return Promise.resolve(receipt(false, { reason: 'session_unavailable' }));
+    if (verificationFlight) return verificationFlight;
+    if (resendAt > now()) return Promise.resolve(receipt(false, {
+      reason: 'verification_throttled', retryAt: resendAt,
+    }));
+    const ctx = { generation: state.generation, storageGeneration: credentials.getGeneration() };
+    const flight = Promise.resolve().then(async () => {
+      if (!current(ctx)) return receipt(false);
+      if (now() >= candidate.expiresAt) await refreshSession();
+      if (!current(ctx) || !candidate || state.status !== S.VERIFICATION_REQUIRED)
+        return receipt(false);
+      const response = await request(ctx, requestFirebaseVerification, {
+        apiKey, idToken: candidate.idToken, language,
+      });
+      if (!current(ctx) || state.status !== S.VERIFICATION_REQUIRED) return receipt(false);
+      const sent = response.status === 200 && nonblank(response.body?.email);
+      const limited = response.status === 429 ||
+        /^TOO_MANY_ATTEMPTS_TRY_LATER\b/.test(response.body?.error?.message || '');
+      if (sent || limited || response.transportError || response.status >= 500)
+        resendAt = now() + 60_000;
+      return receipt(sent, {
+        reason: sent ? 'verification_email_sent' :
+          limited ? 'verification_throttled' : 'verification_send_failed',
+        retryAt: resendAt,
+      });
+    }).finally(() => {
+      if (verificationFlight === flight) verificationFlight = null;
+    });
+    verificationFlight = flight;
+    return flight;
   }
   async function signOut() {
     if (disposed) return receipt(false, { reason: 'disposed' });
     const oldKey = state.accountKey;
     state = signOutSession(state).state;
     candidate = null;
+    verificationFlight = null;
+    resendAt = 0;
     restoreBlocked = true;
     stopTimer();
     abortRequests();
@@ -697,6 +739,7 @@ export function createFirebaseSessionAdapter({
     restoreSession,
     refreshSession,
     refreshVerificationStatus,
+    sendVerificationEmail,
     resolveEligibility,
     signOut,
     getNavigationSession,

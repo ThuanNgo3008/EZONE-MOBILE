@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import ScreenShell from '../../../shared/ui/ScreenShell';
-import { AppText, AppButton } from '../../../shared/ui';
+import { AppNotice, AppText, AppButton } from '../../../shared/ui';
 import { colors } from '../../../shared/theme';
 import { useTranslation } from '../../../shared/i18n';
 export default function EmailVerificationScreen({
@@ -11,6 +11,7 @@ export default function EmailVerificationScreen({
   onBack,
   busyAction = null,
   error,
+  notice,
   resendCooldownSeconds = null,
   resendCooldownTotalSeconds = null,
 }) {
@@ -95,18 +96,10 @@ export default function EmailVerificationScreen({
         <AppText color={colors.textSecondary} style={styles.centered}>
           {cooldownLabel}
         </AppText>
-        <View style={styles.pending}>
-          <View style={styles.dot} accessible={false} />
-          <AppText variant="bodyMedium" style={styles.pendingCopy}>
-            {t('verification.pending')}
-          </AppText>
-        </View>
       </View>
-      {error ? (
-        <AppText color={colors.error} accessibilityLiveRegion="polite">
-          {error}
-        </AppText>
-      ) : null}
+      <AppNotice tone={error ? 'error' : 'info'}>
+        {error || notice || t('verification.pending')}
+      </AppNotice>
       <AppButton
         title={t('verification.resend')}
         variant="outlined"
@@ -145,18 +138,5 @@ const styles = StyleSheet.create({
     right: 0,
   },
   centered: { textAlign: 'center' },
-  pending: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    maxWidth: '100%',
-  },
-  pendingCopy: { flexShrink: 1 },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.secondary,
-  },
   refresh: { alignSelf: 'center', maxWidth: '100%' },
 });

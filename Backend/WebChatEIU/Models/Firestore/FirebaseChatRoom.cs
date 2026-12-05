@@ -9,6 +9,9 @@ namespace WebChatEIU.Models.Firestore
         public string RoomId { get; set; } = string.Empty;
 
         [FirestoreProperty]
+        public string? ConversationCode { get; set; }
+
+        [FirestoreProperty]
         public string User1Id { get; set; } = string.Empty;
 
         [FirestoreProperty]

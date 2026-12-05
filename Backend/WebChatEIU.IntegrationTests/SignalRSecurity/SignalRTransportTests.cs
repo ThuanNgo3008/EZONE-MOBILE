@@ -30,8 +30,9 @@ public sealed class SignalRTransportTests
         await a.JoinAsync(ab); await a.JoinAsync(ac);
         await b.JoinAsync(ab); await c.JoinAsync(ac);
 
+        const string content = "Chào bạn!  Mình thích nhạc.\nĐa\u0300n 🎵";
         using var response = await scenario.Host.SendAsync(HttpMethod.Post,
-            "/api/firebase-chat-messages", aToken, new { roomId = ab, content = "Local REST delivery fixture" });
+            "/api/firebase-chat-messages", aToken, new { roomId = ab, content = $"  {content}  " });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var dto = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var savedId = dto.RootElement.GetProperty("messageId").GetString();
@@ -41,8 +42,18 @@ public sealed class SignalRTransportTests
         Assert.Equal(savedId, partner.MessageId); Assert.Equal(savedId, echo.MessageId);
         Assert.Equal("User1", partner.SenderRole);
         Assert.Equal(dto.RootElement.GetProperty("content").GetString(), partner.Content);
+        Assert.Equal(content, partner.Content);
+        Assert.Equal(content, echo.Content);
         Assert.Equal(dto.RootElement.GetProperty("createdAt").GetDateTime(), partner.CreatedAt);
-        Assert.Single((await scenario.Data.Database.Collection("chatRooms").Document(ab).Collection("messages").GetSnapshotAsync()).Documents);
+        var stored = Assert.Single((await scenario.Data.Database.Collection("chatRooms").Document(ab).Collection("messages").GetSnapshotAsync()).Documents);
+        Assert.Equal(savedId, stored.Id);
+        Assert.Equal(content, stored.GetValue<string>("Content"));
+        using var history = await scenario.Host.SendAsync(HttpMethod.Get, $"/api/firebase-chat-messages/{ab}", bToken);
+        Assert.Equal(HttpStatusCode.OK, history.StatusCode);
+        using var historyDto = System.Text.Json.JsonDocument.Parse(await history.Content.ReadAsStringAsync());
+        var row = Assert.Single(historyDto.RootElement.GetProperty("messages").EnumerateArray());
+        Assert.Equal(savedId, row.GetProperty("messageId").GetString());
+        Assert.Equal(content, row.GetProperty("content").GetString());
         await c.AssertNoQueuedMessageAsync(); await a.AssertNoQueuedMessageAsync(); await b.AssertNoQueuedMessageAsync();
 
         using var denied = await scenario.Host.SendAsync(HttpMethod.Post,

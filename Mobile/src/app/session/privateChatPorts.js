@@ -38,6 +38,7 @@ export function createPrivateChatPorts({
   ) {
     const sharing = matching === 'sharing';
     const profile = matching === 'profile';
+    const nickname = matching === 'nickname';
     const push = matching === 'push';
     const changingMessage = matching === 'messageMutation';
     const revealing = matching === 'reveal';
@@ -54,6 +55,10 @@ export function createPrivateChatPorts({
         (method === 'DELETE' || ['vi', 'en'].includes(body.language))
       : profile
       ? path === '/firebase-profile' && ['GET', 'PATCH'].includes(method)
+      : nickname
+      ? method === 'PUT' && typeof path === 'string' &&
+        /^\/firebase-chat-rooms\/[^/?#]+\/nickname$/.test(path) &&
+        typeof body?.nickname === 'string' && body.nickname.length <= 48
       : sharing
         ? typeof path === 'string' &&
         /^\/firebase-chat-rooms\/[^/?#]+\/sharing\/(?:uploads(?:\/[a-f0-9]{64}\/cancel)?|location|operations\/[\w-]{8,80}|[a-f0-9]{64}(?:\/(?:update|stop))?)$/.test(
@@ -365,6 +370,7 @@ export function createPrivateChatPorts({
     authorizedMessageMutation: input =>
       authorizedRequest(input, 'messageMutation'),
     authorizedProfileRequest: input => authorizedRequest(input, 'profile'),
+    authorizedNicknameRequest: input => authorizedRequest(input, 'nickname'),
     authorizedPushRequest: input => authorizedRequest(input, 'push'),
     authorizedRevealRequest: input => authorizedRequest(input, 'reveal'),
     authorizedModerationRequest: input => authorizedRequest(input, 'appeal'),

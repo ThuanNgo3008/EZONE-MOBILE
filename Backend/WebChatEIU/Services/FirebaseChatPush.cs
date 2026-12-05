@@ -38,6 +38,16 @@ public sealed class FirebaseChatPush(FirestoreDb database, IConfiguration config
                 transaction.Delete(document);
         }, cancellationToken: stop);
 
+    internal static IReadOnlyDictionary<string, string> NotificationData(
+        FirebaseChatMessageEvent chat, string binding, string language) => new Dictionary<string, string>
+    {
+        ["type"] = "chat",
+        ["roomId"] = chat.RoomId,
+        ["binding"] = binding,
+        ["language"] = language,
+        ["messageId"] = chat.MessageId
+    };
+
     public async Task NotifyAsync(string recipientUid, FirebaseChatMessageEvent chat, CancellationToken stop)
     {
         if (!Enabled) return;
@@ -45,7 +55,10 @@ public sealed class FirebaseChatPush(FirestoreDb database, IConfiguration config
         if (!recipient.Exists || !recipient.TryGetValue<bool>("IsActive", out var active) || !active ||
             (recipient.TryGetValue<bool>("IsBanned", out var banned) && banned) ||
             (recipient.TryGetValue<bool>("IsDeleted", out var deleted) && deleted))
+        {
+            logger.LogDebug("Chat FCM skipped: recipient profile is ineligible");
             return;
+        }
 
         var now = Timestamp.GetCurrentTimestamp();
         var query = Installations.WhereEqualTo("UserId", recipientUid);
@@ -61,7 +74,10 @@ public sealed class FirebaseChatPush(FirestoreDb database, IConfiguration config
         }
         var recipientAccount = await auth.GetUserAsync(recipientUid, stop);
         if (!FirebaseMatchEligibilityService.HasEligibleAuthAccount(recipientAccount) || demo?.Allows(recipientAccount.Email) == false)
+        {
+            logger.LogDebug("Chat FCM skipped: recipient authentication is ineligible");
             return;
+        }
 
         // Data-only. Android checks the active installation binding before posting
         // a generic, private notification. No sender identity or message body.
@@ -69,14 +85,7 @@ public sealed class FirebaseChatPush(FirestoreDb database, IConfiguration config
         var messages = devices.Select(device => new Message
         {
             Token = device.GetValue<string>("Token"),
-            Data = new Dictionary<string, string>
-            {
-                ["type"] = "chat",
-                ["roomId"] = chat.RoomId,
-                ["binding"] = device.GetValue<string>("Binding"),
-                ["language"] = device.GetValue<string>("Language"),
-                ["senderRole"] = chat.SenderRole
-            },
+            Data = NotificationData(chat, device.GetValue<string>("Binding"), device.GetValue<string>("Language")),
             Android = new AndroidConfig
             {
                 Priority = Priority.High,

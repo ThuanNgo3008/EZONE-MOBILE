@@ -30,6 +30,11 @@ const optionalTime = value =>
   typeof value === 'string' && Number.isFinite(Date.parse(value))
     ? value
     : undefined;
+const conversationCode = value =>
+  typeof value === 'string' && /^[A-HJKMNP-Z2-9]{2,13}$/.test(value);
+const nicknameValue = value => typeof value === 'string' && value.length <= 48 &&
+  // eslint-disable-next-line no-control-regex -- Reject nonprinting control characters received from HTTP.
+  !/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/.test(value);
 function room(dto) {
   if (
     !object(dto) ||
@@ -46,6 +51,9 @@ function room(dto) {
     status: dto.status,
     myRole: dto.myRole,
     partnerNickname: anonymousName(dto.partnerNickname),
+    ...(conversationCode(dto.conversationCode) ? { conversationCode: dto.conversationCode } : {}),
+    ...(dto.privateNickname === null || nicknameValue(dto.privateNickname)
+      ? { privateNickname: dto.privateNickname } : {}),
     ...(dto.revealAvailable === true ? { revealAvailable: true } : {}),
     ...(typeof dto.sharingEnabled === 'boolean' ? { sharingEnabled: dto.sharingEnabled } : {}),
     ...(anonymousName(dto.myNickname)
@@ -135,6 +143,7 @@ function query(pageSize, position) {
 }
 export function createChatApi({
   authorizedRequest,
+  authorizedNicknameRequest,
   authorizedSendRequest,
   authorizedReadReceiptRequest,
   authorizedModerationRequest,
@@ -337,6 +346,23 @@ export function createChatApi({
     };
   }
   return Object.freeze({
+    ...(typeof authorizedNicknameRequest === 'function' ? {
+      async saveNickname(roomId, nickname, { signal } = {}) {
+        if (!validRoomId(roomId) || !nicknameValue(nickname)) fail('invalid_request');
+        const { status, body } = await authorizedNicknameRequest({
+          method: 'PUT',
+          path: `/firebase-chat-rooms/${encodeURIComponent(roomId)}/nickname`,
+          body: { nickname },
+          signal,
+        });
+        if (status !== 200) fail(status === 503 && body?.code === 'firestore_quota'
+          ? 'firestore_quota' : status === 401 ? 'unauthorized'
+            : status === 403 && body?.code === 'account_banned' ? 'account_banned' : 'nickname_unavailable');
+        if (!conversationCode(body?.conversationCode) ||
+            !(body.privateNickname === null || nicknameValue(body.privateNickname))) fail('invalid_response');
+        return { conversationCode: body.conversationCode, privateNickname: body.privateNickname };
+      },
+    } : {}),
     async sharing(roomId, path, body, { signal } = {}) {
       if (
         !validRoomId(roomId) ||

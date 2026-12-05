@@ -710,6 +710,27 @@ export function createChatStore({
       else labels.delete(roomId);
       publish();
     },
+    ...(api.saveNickname ? {
+      saveNickname(roomId, nickname) {
+        const resource = rooms.get(roomId);
+        if (!['Active', 'Closed'].includes(resource?.room?.status))
+          return Promise.resolve({ accepted: false });
+        return execute(
+          `nickname:${roomId}`, {},
+          signal => api.saveNickname(roomId, nickname, { signal }),
+          label => {
+            // Ignore any response that read the label before this write committed.
+            cancel('list');
+            list.loading = false;
+            cancel(`room:${roomId}`);
+            resource.loading = false;
+            resource.room = { ...resource.room, ...label };
+            list.items = list.items.map(item => item.roomId === roomId ? { ...item, ...label } : item);
+          },
+          { roomId },
+        );
+      },
+    } : {}),
     async listMyReports(options) {
       if (!alive || !accountKey) throw new ChatDataError('session_unavailable');
       const owner = generation;

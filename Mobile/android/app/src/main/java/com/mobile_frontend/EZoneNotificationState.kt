@@ -1,16 +1,29 @@
 package com.mobile_frontend
 
 import android.app.NotificationManager
+import android.app.NotificationChannel
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import java.util.UUID
 
 internal object EZoneNotificationState {
     const val OPEN_ROOM = "com.mobile_frontend.OPEN_CHAT_NOTIFICATION"
     const val BINDING = "binding"
     const val ROOM = "roomId"
+    const val CHANNEL = "ezone-chat"
     @Volatile var foreground = false
     private val roomPattern = Regex("[A-Za-z0-9_-]{1,200}")
+    private const val SEEN = "seenChatMessages"
+
+    fun channel(context: Context, vietnamese: Boolean) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL, if (vietnamese) "Tin nhắn" else "Messages",
+                    NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+    }
 
     private fun preferences(context: Context) =
         context.getSharedPreferences("ezone.push.private", Context.MODE_PRIVATE)
@@ -21,8 +34,19 @@ internal object EZoneNotificationState {
         }
 
     @Synchronized fun clear(context: Context) {
-        preferences(context).edit().remove(BINDING).apply()
+        preferences(context).edit().remove(BINDING).remove(SEEN).apply()
         context.getSystemService(NotificationManager::class.java).cancelAll()
+    }
+
+    // Called inside withRoom so clearing or rotating the account cannot race a post.
+    fun isNewMessage(context: Context, room: String, message: String): Boolean {
+        if (!roomPattern.matches(message)) return false
+        val store = preferences(context)
+        val key = "$room:$message"
+        val recent = store.getString(SEEN, null)?.split(',').orEmpty()
+        if (recent.contains(key)) return false
+        store.edit().putString(SEEN, (recent + key).takeLast(96).joinToString(",")).apply()
+        return true
     }
 
     @Synchronized fun withRoom(

@@ -165,7 +165,7 @@ public sealed class HttpJwtSecurityTests
     [Theory]
     [InlineData("Deleted", HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized)]
     [InlineData("Disabled", HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized)]
-    [InlineData("Unverified", HttpStatusCode.OK, HttpStatusCode.Forbidden)]
+    [InlineData("Unverified", HttpStatusCode.Forbidden, HttpStatusCode.Forbidden)]
     public async Task AccountEligibility_IsEnforcedBySessionAndMatchingAfterBearerAuthentication(
         string state, HttpStatusCode identityStatus, HttpStatusCode sessionStatus)
     {
@@ -180,7 +180,7 @@ public sealed class HttpJwtSecurityTests
         await ExpectAsync(host, HttpMethod.Get, Identity, identityStatus, token);
         await ExpectAsync(host, HttpMethod.Get, Session, sessionStatus, token);
         await ExpectAsync(host, HttpMethod.Post, Find,
-            state == "Unverified" ? HttpStatusCode.Conflict : HttpStatusCode.Unauthorized, token);
+            state == "Unverified" ? HttpStatusCode.Forbidden : HttpStatusCode.Unauthorized, token);
         Assert.False((await data.Database.Collection("randomMatchQueue").Document(uid).GetSnapshotAsync()).Exists);
     }
 
@@ -215,7 +215,7 @@ public sealed class HttpJwtSecurityTests
     }
 
     [Fact]
-    public async Task AnonymousAuthEndpoints_ReachModelValidationAndResendRateLimiter()
+    public async Task Registration_ReachesModelValidation_AndLegacyResendIsRemoved()
     {
         await using var data = new AuthWorkflowTestData();
         await using var host = new HttpSecurityHost(data);
@@ -224,10 +224,8 @@ public sealed class HttpJwtSecurityTests
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         Assert.Equal("application/problem+json", invalid.Content.Headers.ContentType?.MediaType);
         var email = AuthWorkflowTestData.Registration().Email;
-        for (var attempt = 0; attempt < 3; attempt++)
-            await ExpectAsync(host, HttpMethod.Post, "/api/firebase-auth/resend-verification", HttpStatusCode.OK, body: new { email });
-        await ExpectAsync(host, HttpMethod.Post, "/api/firebase-auth/resend-verification", HttpStatusCode.TooManyRequests, body: new { email });
-        Assert.Empty(data.Email.Attempts);
+        await ExpectAsync(host, HttpMethod.Post, "/api/firebase-auth/resend-verification",
+            HttpStatusCode.NotFound, body: new { email });
     }
 
     [Fact]
@@ -419,9 +417,8 @@ public sealed class HttpJwtSecurityTests
         var token = host.Sign(unsigned);
         await ExpectAsync(host, HttpMethod.Post, Sync, HttpStatusCode.BadRequest, token);
         var user = await data.Auth.GetUserAsync(uid);
-        await ExpectAsync(host, HttpMethod.Post, "/api/firebase-auth/resend-verification", HttpStatusCode.OK,
-            body: new { email = user.Email });
-        await data.VerifyEmailAsync(Assert.Single(data.Email.Attempts));
+        var link = await data.SendVerificationAsync(uid, unsigned);
+        await data.VerifyEmailAsync(link, user.Email);
         await ExpectAsync(host, HttpMethod.Post, Sync, HttpStatusCode.OK, token);
     }
 
