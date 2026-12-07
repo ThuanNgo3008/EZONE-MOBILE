@@ -152,4 +152,136 @@ public sealed class CallingSignalingTests
         await scenario.Data.Database.Collection("users").Document(b).UpdateAsync("IsBanned", true);
         await Assert.ThrowsAsync<HubException>(() => caller.Start(room));
     }
+
+    [Fact]
+    public async Task ActiveCallStopsWhenAuthoritativeRoomMembershipChanges()
+    {
+        await using var scenario = new SignalRScenario();
+        await scenario.Host.StartAsync(useKestrel: true, callingEnabled: true);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var (a, rawA) = await scenario.Host.SignInAsync();
+        var (b, rawB) = await scenario.Host.SignInAsync();
+        var (outsider, _) = await scenario.Host.SignInAsync();
+        var room = await scenario.CreateRoomAsync(a, b);
+        var at = scenario.Host.Sign(rawA);
+        var bt = scenario.Host.Sign(rawB);
+        await RevealAsync(scenario, room, at, bt);
+        var caller = new Peer(scenario.CreateConnection(at), budget.Token);
+        var recipient = new Peer(scenario.CreateConnection(bt), budget.Token);
+        await Task.WhenAll(caller.ConnectAsync(), recipient.ConnectAsync());
+        var call = await caller.Start(room);
+        await recipient.Next("incoming");
+        await recipient.Update(call.CallId, "accept");
+        await caller.Next("accepted");
+        await recipient.Next("accepted");
+
+        await scenario.Data.Database.Collection("chatRooms").Document(room).UpdateAsync("User2Id", outsider);
+
+        await Assert.ThrowsAsync<HubException>(() => caller.Update(call.CallId, "heartbeat"));
+        await recipient.Next("unavailable");
+        await Assert.ThrowsAsync<HubException>(() => recipient.Update(call.CallId, "offer", "v=0"));
+    }
+
+    [Fact]
+    public async Task ActiveCallStopsOnProfileBanAndFirebaseTokenRevocation()
+    {
+        await using var scenario = new SignalRScenario();
+        await scenario.Host.StartAsync(useKestrel: true, callingEnabled: true);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var (a, rawA) = await scenario.Host.SignInAsync();
+        var (b, rawB) = await scenario.Host.SignInAsync();
+        var room = await scenario.CreateRoomAsync(a, b);
+        var at = scenario.Host.Sign(rawA);
+        var bt = scenario.Host.Sign(rawB);
+        await RevealAsync(scenario, room, at, bt);
+        var caller = new Peer(scenario.CreateConnection(at), budget.Token);
+        var recipient = new Peer(scenario.CreateConnection(bt), budget.Token);
+        await Task.WhenAll(caller.ConnectAsync(), recipient.ConnectAsync());
+        var call = await caller.Start(room);
+        await recipient.Next("incoming");
+        await recipient.Update(call.CallId, "accept");
+        await caller.Next("accepted");
+        await recipient.Next("accepted");
+        await scenario.Data.Database.Collection("users").Document(b).UpdateAsync("IsBanned", true);
+        await Assert.ThrowsAsync<HubException>(() => caller.Update(call.CallId, "heartbeat"));
+
+        // A separately authorized pair proves token revocation also terminates an
+        // already accepted call rather than relying only on the periodic sweep.
+        var (c, rawC) = await scenario.Host.SignInAsync();
+        var (d, rawD) = await scenario.Host.SignInAsync();
+        var secondRoom = await scenario.CreateRoomAsync(c, d);
+        var ct = scenario.Host.Sign(rawC);
+        var dt = scenario.Host.Sign(rawD);
+        await RevealAsync(scenario, secondRoom, ct, dt);
+        var caller2 = new Peer(scenario.CreateConnection(ct), budget.Token);
+        var recipient2 = new Peer(scenario.CreateConnection(dt), budget.Token);
+        await Task.WhenAll(caller2.ConnectAsync(), recipient2.ConnectAsync());
+        var secondCall = await caller2.Start(secondRoom);
+        await recipient2.Next("incoming");
+        await recipient2.Update(secondCall.CallId, "accept");
+        await caller2.Next("accepted");
+        await recipient2.Next("accepted");
+        await Task.Delay(TimeSpan.FromMilliseconds(1100), budget.Token);
+        await scenario.Data.Auth.RevokeRefreshTokensAsync(d, budget.Token);
+        await Assert.ThrowsAsync<HubException>(() => caller2.Update(secondCall.CallId, "heartbeat"));
+    }
+
+    [Fact]
+    public async Task BothParticipantsReconnectButCannotResumeAnEndedCall()
+    {
+        await using var scenario = new SignalRScenario();
+        await scenario.Host.StartAsync(useKestrel: true, callingEnabled: true);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var (a, rawA) = await scenario.Host.SignInAsync();
+        var (b, rawB) = await scenario.Host.SignInAsync();
+        var room = await scenario.CreateRoomAsync(a, b);
+        var at = scenario.Host.Sign(rawA);
+        var bt = scenario.Host.Sign(rawB);
+        await RevealAsync(scenario, room, at, bt);
+        var caller = new Peer(scenario.CreateConnection(at), budget.Token);
+        var recipient = new Peer(scenario.CreateConnection(bt), budget.Token);
+        await Task.WhenAll(caller.ConnectAsync(), recipient.ConnectAsync());
+        var call = await caller.Start(room);
+        await recipient.Next("incoming");
+        await recipient.Update(call.CallId, "accept");
+        await caller.Next("accepted");
+        await recipient.Next("accepted");
+
+        await caller.Socket.StopAsync(budget.Token);
+        await recipient.Next("disconnected");
+        await recipient.Socket.StopAsync(budget.Token);
+        var callerReconnected = new Peer(scenario.CreateConnection(at), budget.Token);
+        var recipientReconnected = new Peer(scenario.CreateConnection(bt), budget.Token);
+        await Task.WhenAll(callerReconnected.ConnectAsync(), recipientReconnected.ConnectAsync());
+        await Assert.ThrowsAsync<HubException>(() => callerReconnected.Socket.InvokeAsync<CallSignal>(
+            "ResumeCall", call.CallId, budget.Token));
+        await Assert.ThrowsAsync<HubException>(() => recipientReconnected.Update(call.CallId, "heartbeat"));
+    }
+
+    [Fact]
+    public async Task ExpiredFirebaseSessionCannotContinueActiveCall()
+    {
+        await using var scenario = new SignalRScenario();
+        await scenario.Host.StartAsync(useKestrel: true, callingEnabled: true);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var (a, rawA) = await scenario.Host.SignInAsync();
+        var (b, rawB) = await scenario.Host.SignInAsync();
+        var expiresAt = DateTimeOffset.UtcNow.AddSeconds(20);
+        var at = scenario.Host.Sign(rawA, payload => payload["exp"] = expiresAt.ToUnixTimeSeconds());
+        var bt = scenario.Host.Sign(rawB);
+        var room = await scenario.CreateRoomAsync(a, b);
+        await RevealAsync(scenario, room, at, bt);
+        var caller = new Peer(scenario.CreateConnection(at), budget.Token);
+        var recipient = new Peer(scenario.CreateConnection(bt), budget.Token);
+        await Task.WhenAll(caller.ConnectAsync(), recipient.ConnectAsync());
+        var call = await caller.Start(room);
+        await recipient.Next("incoming");
+        await recipient.Update(call.CallId, "accept");
+        await caller.Next("accepted");
+        await recipient.Next("accepted");
+
+        var remaining = expiresAt - DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(250);
+        if (remaining > TimeSpan.Zero) await Task.Delay(remaining, budget.Token);
+        await Assert.ThrowsAsync<HubException>(() => caller.Update(call.CallId, "heartbeat"));
+    }
 }

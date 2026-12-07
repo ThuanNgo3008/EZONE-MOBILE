@@ -175,6 +175,16 @@ function ApplicationNavigation({ ports, navigation }) {
       roomId = route.params?.roomId;
     if (name === ROUTES.SPLASH && reason === 'verification_unresolved')
       return { notice: t('verification.notVerified') };
+    if (name === SUPPORT_ROUTES.SAFETY) {
+      if (reason === 'account_banned') return { accountBanned: true };
+      if (!isCurrent()) return null;
+      return {
+        moderation,
+        loading: moderation?.loading,
+        error: moderation?.error,
+        onRefresh: () => isCurrent() ? integration.store.loadModeration() : undefined,
+      };
+    }
     if (name === SUPPORT_ROUTES.REPORTS)
       return isCurrent()
         ? { loadReports: options => integration.store.listMyReports(options) }
@@ -206,7 +216,9 @@ function ApplicationNavigation({ ports, navigation }) {
         },
         onSubmit:
           moderation?.latestCaseId &&
+          (moderation.chatRestricted || moderation.confirmedCount > 0 || moderation.caseStatus === 'Confirmed') &&
           !moderation.appealStatus &&
+          moderation.caseStatus !== 'PendingReview' &&
           moderation.caseStatus !== 'Dismissed'
             ? text =>
                 isCurrent()
@@ -240,6 +252,7 @@ function ApplicationNavigation({ ports, navigation }) {
         onAccountSignOut: actions.signOut,
         onRefreshAccountStatus: actions.refreshSession,
         onAppeals: () => navigate(SUPPORT_ROUTES.APPEALS),
+        onSafetySupport: () => navigate(SUPPORT_ROUTES.SAFETY),
       };
     if (name === ROUTES.REGISTER)
       return {
@@ -351,34 +364,6 @@ function ApplicationNavigation({ ports, navigation }) {
       return room
         ? { roomId, room, access: revealAccess(room, data.reveals?.[roomId]) }
         : null;
-    if (name === ROUTES.SETTINGS)
-      return {
-        moderationAvailable: true,
-        restriction:
-          moderation?.loaded &&
-          (moderation.chatRestricted ||
-            moderation.confirmedCount > 0 ||
-            moderation.caseStatus === 'PendingReview')
-            ? {
-                scope: moderation.chatRestricted
-                  ? 'chat'
-                  : moderation.caseStatus === 'PendingReview'
-                  ? 'review'
-                  : 'warning',
-                message: moderationNotice(moderation, t, language),
-                appealStatusLabel: moderation.appealStatus
-                  ? t('enforcement.appeal.' + moderation.appealStatus)
-                  : undefined,
-              }
-            : undefined,
-        onSubmitAppeal:
-          moderation?.latestCaseId && !moderation.appealStatus
-            ? explanation => {
-                if (isCurrent())
-                  return integration.store.submitAppeal(explanation);
-              }
-            : undefined,
-      };
     return null;
   };
   return (

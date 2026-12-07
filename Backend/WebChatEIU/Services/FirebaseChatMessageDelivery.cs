@@ -7,15 +7,20 @@ namespace WebChatEIU.Services;
 // These are server-created values, never request DTOs or Firestore schema fields.
 public sealed record FirebaseChatMessageSender(string Uid, DateTime AuthenticatedAt,
     DateTime ExpiresAt, string? ConnectionId = null);
-public sealed record FirebasePersistedMessage(FirebaseChatMessage Message, string RoomId, string SenderRole);
+public sealed record FirebasePersistedMessage(FirebaseChatMessage Message, string RoomId, string SenderRole,
+    bool Created = true);
 public sealed record FirebaseChatMessageEvent(string RoomId, string MessageId, string SenderRole,
     string Content, DateTime CreatedAt);
 public sealed record FirebaseChatInboxEvent(string? NewMessageId);
+public sealed class FirebaseMessageIdempotencyConflictException : Exception
+{
+    public FirebaseMessageIdempotencyConflictException() : base("Message idempotency key conflict.") { }
+}
 
 public interface IFirebaseChatMessageWriter
 {
     Task<FirebasePersistedMessage> PersistAsync(string roomId, string senderId, string content,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, string? idempotencyKey = null);
 }
 public interface IFirebaseChatMessageNotifier
 {
@@ -29,11 +34,12 @@ public sealed class FirebaseChatMessageDispatcher(
     ILogger<FirebaseChatMessageDispatcher> logger)
 {
     public async Task<FirebaseChatMessageEvent> SendAsync(string roomId, FirebaseChatMessageSender sender,
-        string content, CancellationToken cancellationToken = default)
+        string content, CancellationToken cancellationToken = default, string? idempotencyKey = null)
     {
-        var saved = await writer.PersistAsync(roomId, sender.Uid, content, cancellationToken);
+        var saved = await writer.PersistAsync(roomId, sender.Uid, content, cancellationToken, idempotencyKey);
         var message = new FirebaseChatMessageEvent(saved.RoomId, saved.Message.MessageId,
             saved.SenderRole, saved.Message.Content, saved.Message.CreatedAt.ToDateTime());
+        if (!saved.Created) return message;
         // Request/socket cancellation after commit must not turn an acknowledged
         // persistence into a retryable failure. No background retry or second write.
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));

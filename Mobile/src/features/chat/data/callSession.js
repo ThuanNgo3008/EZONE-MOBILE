@@ -297,6 +297,30 @@ export function createCallSession({
         /* existing chat remains available */
       }
     },
+    async resume(callId) {
+      if (!available || call || !/^[a-f0-9]{32}$/.test(callId || '')) return false;
+      const transport = invoke;
+      try {
+        const response = await transport('ResumeCall', callId);
+        if (invoke !== transport || call || !validSignal(response) || response.callId !== callId ||
+            response.event !== 'incoming') return false;
+        const value = (call = create(response.roomId, response.kind, false, response.callId));
+        publish('incoming', {
+          callId: response.callId,
+          roomId: response.roomId,
+          kind: response.kind,
+          reason: null,
+          muted: false,
+          cameraEnabled: response.kind === 'video',
+          facing: 'user',
+          switching: false,
+          cameraError: false,
+        });
+        return alive(value);
+      } catch {
+        return false;
+      }
+    },
     detach(preserveFailure = false) {
       available = false;
       const transport = invoke;

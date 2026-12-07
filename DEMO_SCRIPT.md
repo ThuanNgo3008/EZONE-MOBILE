@@ -128,7 +128,7 @@ AdminReportList · AdminReportDetail
 
 | Câu hỏi | Trả lời gợi ý |
 |---|---|
-| Sao không gửi email thật lúc demo? | Có `EmailService` dùng MailKit gửi SMTP thật, chỉ cần điền `appsettings.json → Email:Host/Username/Password`. Lúc demo để trống cho nhanh, tự động fallback log ra console — không cần mất công cấu hình mail lúc dev. |
+| Email xác minh được gửi thế nào? | Firebase Authentication gửi email xác minh theo mẫu Email/Password đã cấu hình trong Firebase Console. Backend đồng bộ trạng thái xác minh; không cấu hình Gmail SMTP hoặc App Password trong repository. |
 | Sao xoá tài khoản không xoá hẳn dữ liệu? | Cố ý — hard delete từng thử nhưng phá luôn lịch sử chat/report của **người khác** đã từng tương tác với tài khoản đó. Soft delete: khoá đăng nhập + ẩn khỏi mọi API (qua EF Core global query filter), giữ nguyên dữ liệu liên quan cho người còn lại. |
 | 9 API CRUD tối thiểu nằm ở đâu? | Xem bảng mục 1 — rải trên `AuthController` (Login), `UsersController` (Register/Profile), `ChatReportsController` (Create/Update/Delete) và `ChatRoomsController` (List/Detail). |
 | Tại sao phải nhắn đủ 10 tin mới Reveal được? | Chống lộ danh tính ngay lập tức, ép có hội thoại thật trước — dùng `AffinityScore` (mỗi tin nhắn +1 điểm) làm ngưỡng, cộng thêm cơ chế double opt-in (cả 2 bên đều phải tự bấm). |

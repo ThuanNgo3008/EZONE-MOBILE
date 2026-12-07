@@ -426,7 +426,9 @@ public sealed class FirebaseChatConnections(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        // Keep periodic safety revalidation bounded for multi-device demos. Every
+        // Hub invocation still performs its normal authorization checks.
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             string[] users;

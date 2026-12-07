@@ -15,7 +15,7 @@ public sealed class SharingTests {
  private sealed class Files:IAsyncDisposable {
   public string Root=Path.Combine(Path.GetTempPath(),"ezone-sharing-"+Guid.NewGuid().ToString("N"));
   public Files(){Directory.CreateDirectory(Root);}
-  public async Task<byte[]> Generate(string kind){var target=Path.Combine(Root,kind=="Image"?"fixture.png":"fixture.mp4");using var p=new Process{StartInfo=new ProcessStartInfo(Path.Combine(Tools,"ffmpeg.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true}};foreach(var arg in new[]{"-y","-v","error","-f","lavfi","-i","color=c=blue:s=64x64:r=1","-t","1","-metadata","comment=PRIVATE_GPS_METADATA"}.Concat(kind=="Image"?new[]{"-frames:v","1"}:new[]{"-c:v","libx264","-pix_fmt","yuv420p"}).Append(target))p.StartInfo.ArgumentList.Add(arg);p.Start();var error=p.StandardError.ReadToEndAsync();await p.WaitForExitAsync();Assert.Equal(0,p.ExitCode);await error;var bytes=await File.ReadAllBytesAsync(target);
+  public async Task<byte[]> Generate(string kind,string color="blue"){var target=Path.Combine(Root,kind=="Image"?"fixture.png":"fixture.mp4");using var p=new Process{StartInfo=new ProcessStartInfo(Path.Combine(Tools,"ffmpeg.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true}};foreach(var arg in new[]{"-y","-v","error","-f","lavfi","-i","color=c="+color+":s=64x64:r=1","-t","1","-metadata","comment=PRIVATE_GPS_METADATA"}.Concat(kind=="Image"?new[]{"-frames:v","1"}:new[]{"-c:v","libx264","-pix_fmt","yuv420p"}).Append(target))p.StartInfo.ArgumentList.Add(arg);p.Start();var error=p.StandardError.ReadToEndAsync();await p.WaitForExitAsync();Assert.Equal(0,p.ExitCode);await error;var bytes=await File.ReadAllBytesAsync(target);
         if(kind=="Image"){
             var text=System.Text.Encoding.UTF8.GetBytes("Comment\0PRIVATE_GPS_METADATA");var chunk=new byte[text.Length+12];System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(chunk,text.Length);System.Text.Encoding.ASCII.GetBytes("tEXt").CopyTo(chunk,4);text.CopyTo(chunk,8);uint crc=0xffffffff;foreach(var value in chunk.Skip(4).Take(text.Length+4)){crc^=value;for(var n=0;n<8;n++)crc=(crc&1)!=0?(crc>>1)^0xedb88320:crc>>1;}System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(chunk.AsSpan(chunk.Length-4),crc^0xffffffff);bytes=bytes[..^12].Concat(chunk).Concat(bytes[^12..]).ToArray();
         }
@@ -71,8 +71,8 @@ public sealed class SharingTests {
         Assert.True(read.Headers.CacheControl?.NoStore);
         return await Json(read);
     }
-    Task<HttpResponseMessage> Approve(string token, JsonElement preview, params string[] fields) =>
-        host.SendAsync(HttpMethod.Post, $"/api/firebase-chat-rooms/{room}/reveal/consent", token,
+    Task<HttpResponseMessage> Approve(string token, string roomId, JsonElement preview, params string[] fields) =>
+        host.SendAsync(HttpMethod.Post, $"/api/firebase-chat-rooms/{roomId}/reveal/consent", token,
             new { epoch = preview.GetProperty("epoch").GetInt64(), policyVersion = policy,
                 nameVersion = preview.GetProperty("nameVersion").GetString(), fields });
 
@@ -90,12 +90,12 @@ public sealed class SharingTests {
     var own = await View(at, room);
     Assert.Equal(thumbnail, own.GetProperty("ownProfile").GetProperty("profilePhoto").GetString());
     Assert.Single((await View(bt, legacy)).GetProperty("partnerProfile").EnumerateObject());
-    using var first = await Approve(at, own, "displayName", "majorCode", "cohort", "birthYear", "profilePhoto");
+    using var first = await Approve(at, room, own, "displayName", "majorCode", "cohort", "birthYear", "profilePhoto");
     Assert.Equal("Pending", (await Json(first)).GetProperty("status").GetString());
     var pending = await View(bt, room);
     Assert.Equal(JsonValueKind.Null, pending.GetProperty("partnerProfile").ValueKind);
     Assert.DoesNotContain(thumbnail, pending.ToString());
-    using var second = await Approve(bt, pending, "displayName");
+    using var second = await Approve(bt, room, pending, "displayName");
     var partner = (await Json(second)).GetProperty("partnerProfile");
     Assert.Equal("First Local Profile", partner.GetProperty("displayName").GetString());
     Assert.Equal("CIT", partner.GetProperty("majorCode").GetString());
@@ -105,13 +105,47 @@ public sealed class SharingTests {
     Assert.Equal(5, partner.EnumerateObject().Count());
     Assert.Single((await View(at, room)).GetProperty("partnerProfile").EnumerateObject());
     Assert.Equal(partner.ToString(), (await View(bt, room)).GetProperty("partnerProfile").ToString());
+
+    var secondRoom = (await new FirebaseChatRoomService(data.Database)
+        .CreateRoomAsync(a, b, "Anonymous Fox", "Anonymous Panda")).RoomId;
+    var secondOwn = await View(at, secondRoom);
+    using var secondFirst = await Approve(at, secondRoom, secondOwn,
+        "displayName", "majorCode", "cohort", "birthYear", "profilePhoto");
+    var secondPending = await View(bt, secondRoom);
+    using var secondSecond = await Approve(bt, secondRoom, secondPending,
+        "displayName", "majorCode", "cohort", "birthYear", "profilePhoto");
+    Assert.Equal("Revealed", (await Json(secondSecond)).GetProperty("status").GetString());
+
     using var outsider = await host.SendAsync(HttpMethod.Get, $"/api/firebase-chat-rooms/{room}/reveal", host.Sign(uc), revealPolicy: policy);
     Assert.Equal(HttpStatusCode.Forbidden, outsider.StatusCode);
+
+    var replacementSource = "data:image/png;base64," +
+        Convert.ToBase64String(await files.Generate("Image", "red"));
+    using var replaced = await Save(replacementSource);
+    Assert.Equal(HttpStatusCode.OK, replaced.StatusCode);
+    var replacementPhoto = (await Json(replaced)).GetProperty("profilePhoto").GetString()!;
+    Assert.NotEqual(thumbnail, replacementPhoto);
+    foreach (var roomId in new[] { room, secondRoom })
+    {
+        var refreshed = (await View(bt, roomId)).GetProperty("partnerProfile");
+        Assert.Equal(replacementPhoto, refreshed.GetProperty("profilePhoto").GetString());
+        Assert.Equal("First Local Profile", refreshed.GetProperty("displayName").GetString());
+    }
+
+    var anonymousRoom = (await new FirebaseChatRoomService(data.Database)
+        .CreateRoomAsync(a, b, "Anonymous Fox", "Anonymous Panda")).RoomId;
+    var anonymousView = await View(bt, anonymousRoom);
+    Assert.Equal(JsonValueKind.Null, anonymousView.GetProperty("partnerProfile").ValueKind);
+    Assert.DoesNotContain(replacementPhoto, anonymousView.ToString());
+
     using var removed = await Save("");
     Assert.Equal(HttpStatusCode.OK, removed.StatusCode);
-    var afterRemoval = (await View(bt, room)).GetProperty("partnerProfile");
-    Assert.False(afterRemoval.TryGetProperty("profilePhoto", out _));
-    Assert.Equal("K23", afterRemoval.GetProperty("cohort").GetString());
+    foreach (var roomId in new[] { room, secondRoom })
+    {
+        var afterRemoval = (await View(bt, roomId)).GetProperty("partnerProfile");
+        Assert.False(afterRemoval.TryGetProperty("profilePhoto", out _));
+        Assert.Equal("K23", afterRemoval.GetProperty("cohort").GetString());
+    }
  }
  [Theory][InlineData("Image")][InlineData("Video")]
  public async Task RealMediaValidationProtectedRetrievalAndRecall(string kind){

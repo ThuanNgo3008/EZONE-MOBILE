@@ -1,9 +1,14 @@
 import { ChatDataError, parseChatMessage, validRoomId } from './chatApi';
 import { createCallSession } from './callSession';
 
+export const CHAT_RECOVERY_DELAYS_MS = Object.freeze([
+  1000, 2000, 4000, 8000, 16000, 30000,
+]);
+
 /** One session-owned connection; no mount, polling, custom reconnect loop or send.
- * The library owns its bounded reconnect policy. Unscoped ReceiveMessage events
- * can ONLY request authorized REST reconciliation, never mutate a chosen room.
+ * SignalR owns its short reconnect policy; this manager resumes after exhaustion
+ * with one foreground, active-room retry at capped exponential intervals. Events
+ * can ONLY request authorized REST reconciliation, never mutate room state.
  */
 export function createChatConnectionManager({
   onIncomingMessage,
@@ -12,6 +17,7 @@ export function createChatConnectionManager({
   createAccessTokenFactory,
   callingMedia,
   operationTimeoutMs = 10000,
+  recoveryDelaysMs = CHAT_RECOVERY_DELAYS_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 }) {
@@ -25,6 +31,10 @@ export function createChatConnectionManager({
   let rooms = new Map();
   let inboxRevision = 0;
   let cleanup = Promise.resolve();
+  let foreground = true;
+  let recoveryTimer = null;
+  let recoveryAttempts = 0;
+  let recoveryFlight = null;
   const retired = new Set();
   const roomClosures = new Set();
   const listeners = new Set();
@@ -46,6 +56,12 @@ export function createChatConnectionManager({
     ? createCallSession({ media: callingMedia, onChange: publish })
     : null;
   let callingForeground = true;
+  if (
+    !Array.isArray(recoveryDelaysMs) ||
+    recoveryDelaysMs.length === 0 ||
+    recoveryDelaysMs.some(delay => !Number.isFinite(delay) || delay < 0 || delay > 120000)
+  )
+    throw new ChatDataError('invalid_configuration');
   const current = ctx =>
     alive && owner === ctx && ctx.generation === generation && !!accountKey;
   const clearTyping = record => {
@@ -53,6 +69,50 @@ export function createChatConnectionManager({
     clearTimer(record.typingTimer);
     record.typingTimer = null;
     return true;
+  };
+  const hasRecoveryDemand = () =>
+    alive && !!accountKey && foreground &&
+    [...rooms.values()].some(record => record.refs > 0 && !record.blocked);
+  const canScheduleRecovery = () =>
+    hasRecoveryDemand() && !['connecting', 'reconnecting'].includes(state);
+  const clearRecovery = resetAttempts => {
+    if (recoveryTimer != null) clearTimer(recoveryTimer);
+    recoveryTimer = null;
+    if (resetAttempts) recoveryAttempts = 0;
+  };
+  const scheduleRecovery = () => {
+    if (recoveryTimer != null || recoveryFlight || !canScheduleRecovery()) return;
+    const delay = recoveryDelaysMs[
+      Math.min(recoveryAttempts, recoveryDelaysMs.length - 1)
+    ];
+    recoveryAttempts += 1;
+    recoveryTimer = setTimer(() => {
+      recoveryTimer = null;
+      if (!hasRecoveryDemand()) return;
+      const ctx = owner;
+      recoveryFlight = Promise.resolve()
+        .then(() => {
+          if (!hasRecoveryDemand()) return;
+          if (ctx && current(ctx) && state === 'connected') {
+            return (async () => {
+              await recover(ctx);
+              if (current(ctx) && state === 'connected' && ctx.dirty)
+                await reconcile(ctx);
+            })();
+          }
+          return methods.start();
+        })
+        .catch(() => { })
+        .finally(() => {
+          recoveryFlight = null;
+          if (canScheduleRecovery() && (
+            state !== 'connected' || [...rooms.values()].some(record =>
+              record.refs && !record.blocked && (!record.joined || !!record.error),
+            )
+          )) scheduleRecovery();
+          publish();
+        });
+    }, delay);
   };
   const bounded = async work => {
     let timer;
@@ -105,6 +165,7 @@ export function createChatConnectionManager({
     retired.add(ctx);
   }
   function invalidate() {
+    clearRecovery(true);
     generation += 1;
     retire(owner);
     owner = null;
@@ -169,6 +230,7 @@ export function createChatConnectionManager({
       !record.blocked &&
       record.refs > 0;
     let job;
+    record.recovering = true;
     job = (async () => {
       try {
         const receipt = await store.loadRoom(roomId);
@@ -221,7 +283,11 @@ export function createChatConnectionManager({
         }
         if (valid()) classify(record, observed);
       } finally {
-        if (record.job === job) record.job = null;
+        if (record.job === job) {
+          record.job = null;
+          record.recovering = false;
+        }
+        if (record.refs && !record.blocked && record.error) scheduleRecovery();
         publish();
       }
     })();
@@ -232,26 +298,70 @@ export function createChatConnectionManager({
     // Sequential joins bound startup/reconnect Auth/Firestore amplification.
     for (const [roomId, record] of rooms) {
       if (!current(ctx) || state !== 'connected') break;
-      if (record.refs && !record.blocked) await join(ctx, roomId, record);
+      if (!record.refs || record.blocked) continue;
+      if (record.joined && record.error) {
+        try {
+          const result = await store.reconcileMessages(roomId);
+          if (!current(ctx) || rooms.get(roomId) !== record || !record.refs) break;
+          if (!result?.accepted) continue;
+          record.error = null;
+          record.status = 'joined';
+          record.historyGapPossible = true;
+        } catch (problem) {
+          if (!current(ctx) || rooms.get(roomId) !== record || !record.refs) break;
+          if (['forbidden', 'not_found'].includes(problem?.code)) {
+            record.joined = false;
+            try {
+              await invoke(ctx, 'LeaveRoom', roomId);
+            } catch {
+              /* Every server operation continues to revalidate authorization. */
+            }
+          }
+          classify(record, problem);
+        }
+      } else {
+        await join(ctx, roomId, record);
+      }
     }
+    const needsRecovery = [...rooms.values()].some(record =>
+      record.refs && !record.blocked && (!record.joined || !!record.error),
+    );
+    if (needsRecovery) scheduleRecovery();
+    else clearRecovery(true);
     publish();
   }
-  function reconcile(ctx) {
+  function reconcile(ctx, requestedRoomId) {
     if (!current(ctx) || state !== 'connected') return Promise.resolve();
     ctx.dirty = true;
+    if (validRoomId(requestedRoomId)) {
+      if (!ctx.reconcileAll) ctx.dirtyRooms.add(requestedRoomId);
+    } else {
+      ctx.reconcileAll = true;
+      ctx.dirtyRooms.clear();
+    }
     if (ctx.reconciling) return ctx.reconciling;
     // At most two coalesced passes. A continuous stream cannot create an
     // unbounded auto-fetch loop. Further work stays explicitly marked pending.
     ctx.reconciling = Promise.resolve()
       .then(async () => {
         for (let pass = 0; pass < 2 && ctx.dirty && current(ctx); pass += 1) {
+          const allRooms = ctx.reconcileAll;
+          const targetRooms = allRooms
+            ? [...rooms.entries()]
+            : [...ctx.dirtyRooms]
+                .map(roomId => [roomId, rooms.get(roomId)])
+                .filter(([, record]) => !!record);
           ctx.dirty = false;
+          ctx.reconcileAll = false;
+          ctx.dirtyRooms.clear();
           const cycle = ctx.cycle;
-          for (const [roomId, record] of rooms) {
+          for (const [roomId, record] of targetRooms) {
             if (!current(ctx) || cycle !== ctx.cycle || state !== 'connected')
               return;
             if (record.job) {
               ctx.dirty = true;
+              if (allRooms) ctx.reconcileAll = true;
+              else ctx.dirtyRooms.add(roomId);
               continue;
             }
             if (!record.joined || record.blocked) continue;
@@ -265,6 +375,8 @@ export function createChatConnectionManager({
                 !result.accepted
               )
                 continue;
+              record.error = null;
+              record.status = 'joined';
               record.historyGapPossible = true;
               if (
                 store.getSnapshot().rooms[roomId]?.room?.status === 'Closed'
@@ -297,6 +409,9 @@ export function createChatConnectionManager({
       })
       .finally(() => {
         ctx.reconciling = null;
+        if (ctx.dirty || [...rooms.values()].some(record =>
+          record.refs && !record.blocked && !!record.error,
+        )) scheduleRecovery();
         publish();
       });
     return ctx.reconciling;
@@ -330,6 +445,12 @@ export function createChatConnectionManager({
     ...(calling
       ? {
         calling,
+        async resumeIncomingCall(callId) {
+          if (!callingForeground) return false;
+          const connected = await methods.start();
+          if (!connected?.accepted || !callingForeground) return false;
+          return calling.resume(callId);
+        },
         setCallingForeground(active) {
           if (callingForeground === active) return;
           callingForeground = active;
@@ -380,6 +501,11 @@ export function createChatConnectionManager({
         accountKey = next;
       }
     },
+    setForeground(active) {
+      foreground = active === true;
+      if (!foreground) clearRecovery(false);
+      else if (state !== 'connected') scheduleRecovery();
+    },
     invalidateAccount() {
       accountKey = null;
       invalidate();
@@ -391,11 +517,14 @@ export function createChatConnectionManager({
       if (owner && state === 'connected')
         return Promise.resolve({ accepted: true });
       if (owner) return Promise.reject(new ChatDataError('connection_busy'));
+      clearRecovery(false);
       const ctx = {
         generation,
         cycle: 0,
         connection: null,
         dirty: false,
+        reconcileAll: false,
+        dirtyRooms: new Set(),
         reconciling: null,
       };
       owner = ctx;
@@ -446,7 +575,8 @@ export function createChatConnectionManager({
               clearTyping(record)
             )
               publish();
-            reconcile(ctx).catch(() => { });
+            reconcile(ctx, validRoomId(dto.roomId) ? dto.roomId : undefined)
+              .catch(() => { });
           };
           ctx.typing = dto => {
             if (
@@ -552,7 +682,9 @@ export function createChatConnectionManager({
             };
             ctx.connection.on('MessageChanged', ctx.messageChanged);
           }
-          if (store.sharingRequest) {
+          if (store.sharingRequest && store.refreshMessage) {
+            const sharingVersions = new Map();
+            const sharingFlights = new Map();
             ctx.sharing = dto => {
               if (
                 current(ctx) &&
@@ -561,11 +693,35 @@ export function createChatConnectionManager({
                 validRoomId(dto?.messageId) &&
                 rooms.get(dto.roomId)?.refs &&
                 !rooms.get(dto.roomId)?.blocked
-              )
-                store
-                  .reconcileMessages(dto.roomId)
-                  .then(() => store.refreshMessage?.(dto.roomId, dto.messageId))
-                  .catch(() => { });
+              ) {
+                const key = `${dto.roomId}:${dto.messageId}`;
+                const version = Number.isSafeInteger(dto.version) && dto.version >= 0
+                  ? dto.version : 0;
+                if ((sharingVersions.get(key) ?? -1) >= version) return;
+                sharingVersions.set(key, version);
+                while (sharingVersions.size > 256)
+                  sharingVersions.delete(sharingVersions.keys().next().value);
+                if (sharingFlights.has(key)) return;
+                // The event is only an invalidation hint. Read this message
+                // through the authorized REST endpoint instead of reloading a
+                // whole transcript page for every location version.
+                const refresh = (async () => {
+                  for (let attempt = 0; attempt < 2 && current(ctx); attempt += 1) {
+                    const receipt = await store.refreshMessage(
+                      dto.roomId, dto.messageId, { appendIfMissing: true },
+                    );
+                    if (!receipt?.accepted) break;
+                    const wanted = sharingVersions.get(key);
+                    const latest = store.getSnapshot().transcripts[dto.roomId]?.messages
+                      ?.find(message => message.messageId === dto.messageId);
+                    if (latest && latest.version >= wanted) return;
+                  }
+                  sharingVersions.delete(key);
+                })().catch(() => sharingVersions.delete(key)).finally(() => {
+                  sharingFlights.delete(key);
+                });
+                sharingFlights.set(key, refresh);
+              }
             };
             ctx.connection.on('SharingChanged', ctx.sharing);
           }
@@ -626,6 +782,7 @@ export function createChatConnectionManager({
             if (!current(ctx)) return;
             ctx.cycle += 1;
             state = 'reconnecting';
+            clearRecovery(false);
             calling?.detach(true);
             for (const record of rooms.values()) {
               clearTyping(record);
@@ -638,6 +795,7 @@ export function createChatConnectionManager({
           ctx.connection.onreconnected(() => {
             if (!current(ctx)) return;
             state = 'connected';
+            clearRecovery(false);
             attachCalling();
             error = null;
 
@@ -658,6 +816,7 @@ export function createChatConnectionManager({
             retire(ctx, true);
             owner = null;
             clean();
+            scheduleRecovery();
             publish();
           });
           const starting = Promise.resolve().then(() => ctx.connection.start());
@@ -673,16 +832,25 @@ export function createChatConnectionManager({
           await bounded(() => starting);
           if (!current(ctx)) return { accepted: false };
           state = 'connected';
+          clearRecovery(false);
           attachCalling();
           await recover(ctx);
           return { accepted: current(ctx) };
-        } catch {
+        } catch (problem) {
           if (!current(ctx)) return { accepted: false };
+          const failureCode = problem instanceof ChatDataError ? problem.code : null;
+          if (['unauthorized', 'session_unavailable'].includes(failureCode)) {
+            accountKey = null;
+            store.invalidateAccount();
+            invalidate();
+            return { accepted: false };
+          }
           state = 'failed';
           error = 'connection_start_failed';
           if (ctx.connection) retire(ctx);
           owner = null;
           clean();
+          scheduleRecovery();
           return { accepted: false };
         } finally {
           ctx.starting = null;
@@ -701,6 +869,7 @@ export function createChatConnectionManager({
           refs: 0,
           joined: false,
           status: 'pending',
+          recovering: false,
           error: null,
           blocked: false,
           historyGapPossible: false,
@@ -759,6 +928,7 @@ export function createChatConnectionManager({
               });
           }
           publish();
+          if (!hasRecoveryDemand()) clearRecovery(true);
         },
       });
     },
@@ -767,7 +937,19 @@ export function createChatConnectionManager({
       if (record?.status === 'closed') return;
       if (!record || !owner || state !== 'connected') return;
       record.blocked = false;
-      await join(owner, roomId, record);
+      record.error = null;
+      if (record.joined) {
+        const result = await store.reconcileMessages(roomId);
+        if (result?.accepted && rooms.get(roomId) === record && record.refs) {
+          record.status = 'joined';
+          record.error = null;
+          record.historyGapPossible = true;
+        }
+      } else {
+        await join(owner, roomId, record);
+      }
+      if (record.refs && !record.blocked && record.error) scheduleRecovery();
+      publish();
     },
     reconcile() {
       return owner ? reconcile(owner) : Promise.resolve();
@@ -777,6 +959,7 @@ export function createChatConnectionManager({
       await ctx?.starting;
       await ctx?.recovery;
       await ctx?.reconciling;
+      await recoveryFlight;
       await cleanup;
       await Promise.all([...roomClosures]);
     },
@@ -801,6 +984,7 @@ export function createChatConnectionManager({
                 status: r.status,
                 error: r.error,
                 subscriptions: r.refs,
+                recovering: r.recovering,
                 ...(r.typingTimer != null ? { partnerTyping: true } : {}),
                 historyGapPossible: r.historyGapPossible,
               }),
@@ -815,6 +999,7 @@ export function createChatConnectionManager({
     },
     async dispose() {
       accountKey = null;
+      clearRecovery(true);
       const done = invalidate();
       alive = false;
       listeners.clear();

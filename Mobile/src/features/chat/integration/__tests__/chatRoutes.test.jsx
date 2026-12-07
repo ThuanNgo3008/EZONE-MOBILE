@@ -26,10 +26,25 @@ import {
   ticks,
 } from '../../data/__tests__/integrationFixtures';
 import { deferred, roomDto } from '../../data/__tests__/fixtures';
+import {
+  IDENTITY_REVEAL_FALLBACK_INTERVAL_MS,
+  shouldPollIdentityReveal,
+} from '../ChatContainers';
 
 jest.mock('../../../../shared/artwork', () => ({
   AnimalArtwork: 'AnimalArtwork',
 }));
+
+test('identity reveal polling is a disconnected fallback, not a duplicate of SignalR events', () => {
+  expect(IDENTITY_REVEAL_FALLBACK_INTERVAL_MS).toBe(30000);
+  expect(shouldPollIdentityReveal('Pending', 'connected')).toBe(false);
+  expect(shouldPollIdentityReveal('Pending', 'disconnected')).toBe(true);
+  expect(shouldPollIdentityReveal(undefined, 'disconnected')).toBe(true);
+  expect(shouldPollIdentityReveal('Revealed', 'disconnected')).toBe(false);
+  // Per room, disconnected fallback volume falls from six to two reads/minute;
+  // while connected, periodic fallback reads are zero.
+  expect(60_000 / IDENTITY_REVEAL_FALLBACK_INTERVAL_MS).toBe(2);
+});
 jest.mock('react-native-svg', () => ({
   Defs: 'Defs', LinearGradient: 'LinearGradient', Rect: 'Rect', Stop: 'Stop',
   __esModule: true,
@@ -40,6 +55,10 @@ jest.mock('react-native-svg', () => ({
 jest.mock('react-native', () => {
   const R = require('react');
   return {
+    AppState: {
+      currentState: 'active',
+      addEventListener: () => ({ remove: jest.fn() }),
+    },
     Modal: 'Modal',
     AccessibilityInfo:{isReduceMotionEnabled:async()=>true,addEventListener:()=>({remove(){}})},
     Animated:{View:'AnimatedView',Value:class {setValue(){} interpolate(){return 0;}},timing:()=>({start(){},stop(){}})},

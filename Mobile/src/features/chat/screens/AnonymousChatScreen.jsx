@@ -262,6 +262,7 @@ export default function AnonymousChatScreen({
   sending = false,
   sendBlocked = false,
   onReviewSend,
+  sendReconciliationLoading = false,
   onSend,
   draftValue,
   onDraftChange,
@@ -283,6 +284,7 @@ export default function AnonymousChatScreen({
   const [attachmentRoom, setAttachmentRoom] = useState(null);
   const mounted = useRef(false);
   const submitting = useRef(false);
+  const currentDraft = useRef('');
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -296,6 +298,7 @@ export default function AnonymousChatScreen({
       : id && Object.hasOwn(drafts, id)
       ? drafts[id]
       : '';
+  currentDraft.current = draft;
   const closed = room?.status === 'Closed';
   const eligible = !!id && room?.status === 'Active' && validRole(room?.myRole);
   const disclosed = disclosedIdentity(room, access);
@@ -413,9 +416,21 @@ export default function AnonymousChatScreen({
         ) : null}
         {sendBlocked && onReviewSend ? (
           <AppButton
-            title={t('chat.reviewRecent')}
+            title={sendReconciliationLoading ? t('chat.recoveringSend') : t('chat.reviewRecent')}
             variant="text"
-            onPress={onReviewSend}
+            loading={sendReconciliationLoading}
+            onPress={() => {
+              const checkedDraft = draft;
+              Promise.resolve(onReviewSend()).then(receipt => {
+                if (mounted.current && receipt?.accepted && receipt.clearDraft === true &&
+                    receipt.outcome === 'confirmed' &&
+                    currentDraft.current === checkedDraft) {
+                  onDraftChange?.('', checkedDraft);
+                  setDrafts(previous => previous[id] === checkedDraft
+                    ? { ...previous, [id]: '' } : previous);
+                }
+              }).catch(() => { /* The recovery state remains available for another check. */ });
+            }}
           />
         ) : null}
         {showAttachments && !editing ? (

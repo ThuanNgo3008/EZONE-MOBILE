@@ -27,7 +27,7 @@ export const capability = (room, access, name) =>
   access.capabilities?.[name] === true;
 export function disclosedIdentity(room, access) {
   return revealedAccess(room, access)
-    ? projectRevealProfile(access.identity, access.policyVersion, access.disclosedFields)
+    ? projectRevealProfile(access.identity, access.policyVersion, access.disclosedFields, true)
     : null;
 }
 

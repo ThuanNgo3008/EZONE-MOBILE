@@ -113,9 +113,13 @@ native factory/provider/root were not changed here.
   private accessTokenFactory, logging disabled, and automatic reconnect delays
   `[0,2000,10000]`. It imports no production URL. The existing service helper is
   unchanged because it hardcodes configuration and uses its own default policy.
-- Only an eligible authenticated scope permits explicit `start`. Start is
-  single-flight. No custom reconnect loop competes with the library. Initial
-  failure and exhausted reconnect require an explicit retry.
+- Only an eligible authenticated scope permits `start`. Start is single-flight.
+  If SignalR exhausts its short retry policy, the manager resumes only while an
+  authorized room is actively watched and the app is foregrounded. It uses one
+  retry timer with delays `1, 2, 4, 8, 16, 30` seconds, capped at 30 seconds.
+  Backgrounding, releasing the last active room, logout/account switch, or an
+  authorization denial prevents further automatic attempts. No rapid retry loop
+  competes with SignalR.
 - Public transport states: disconnected, connecting, connected, reconnecting,
   failed. Errors are safe categories. No connection state implies room closure.
 - `watchRoom(roomId)` returns `{ready,release}`. Multiple watchers share one join;
@@ -143,28 +147,34 @@ native factory/provider/root were not changed here.
 
 ## Safe realtime reconciliation and limitations
 
-**Important backend integration gap:** ReceiveMessage has no roomId. Even one
-currently visible room cannot prove which room produced an event; stale or failed
-leaves could have other subscriptions. Never infer room from animal, senderRole,
-nickname, current screen or event position. Do not attach a guessed roomId.
-
-The manager validates required message fields and timestamp, then treats the
-unscoped event only as a hint. It reconciles currently joined rooms using freshly
-authorized, room-scoped REST history. Event content is never directly appended.
-This keeps events for A out of B and works with multiple same-animal rooms.
-Malformed/stale account events are ignored. Existing ChatMessage and isOwnMessage
-retain senderRole === myRole exclusively.
+The manager validates required message fields and timestamp, then treats each
+event only as a hint. A valid roomId may select only a room already watched by
+this session; the subsequent room-scoped REST history request still performs
+server authorization. Legacy events without roomId reconcile all currently
+joined rooms. Event content is never directly appended. This keeps events for A
+out of B and works with multiple same-animal rooms. Malformed/stale account
+events are ignored. Existing ChatMessage and isOwnMessage retain
+senderRole === myRole exclusively.
 
 `store.reconcileMessages(roomId)` merges the newest REST window by authoritative
 messageId without losing older loaded history or its pagination cursor. Overlap
 between HTTP and event-triggered history cannot duplicate IDs. No timestamp,
 receipt, preview, identity, online state or optimistic message is fabricated.
+The server currently exposes newest-page pagination rather than a delta cursor;
+recovery therefore reads one bounded latest page and the store adds only missing
+IDs. Message documents in that page are no longer fetched again individually.
+If the user had paginated into older history, those older loaded documents are
+still refreshed individually after reconnect so an edit/recall event missed while
+offline cannot leave stale text visible.
 
-Reconciliation is sequential by room and coalesced into at most two passes per
-running batch; there is no uncontrolled fetch/retry loop. Bursts or hints arriving
-during an initial room job may leave `reconciliationPending=true` for an explicit
-subsequent reconciliation. Reconnect performs one join/recent-window recovery per
-interested room. `historyGapPossible=true` explicitly records that it is **not** a
+Reconciliation is sequential by selected room and coalesced into at most two
+passes per running batch. A transient reconciliation or room-rejoin failure is
+retried with the foreground capped exponential policy, at most twice per minute
+after the cap; authorization/session denial follows the existing fail-closed path
+and is not retried. Bursts or hints arriving during an initial room job remain
+queued for a bounded subsequent pass. Reconnect performs one join/recent-window
+recovery per interested room. `historyGapPossible=true` explicitly records that
+it is **not** a
 guaranteed replay/backfill. More than one page of missed messages can leave a gap;
 the backend offers neither a replay cursor nor a snapshot across page requests.
 Future UI must not present that gap as complete history. A separately approved
@@ -182,14 +192,16 @@ security boundary; frontend cache checks cannot eliminate HTTP time-of-check rac
   lookup separately for every client token request.
 - Each room join/rejoin currently uses one detail GET plus a Hub Join, then
   reconciliation's detail + messages GETs. Each HTTP/Hub operation also invokes
-  existing server eligibility/membership checks. An unscoped message hint may
-  cause **two GETs per joined room per pass**. Coalescing bounds a batch, but
-  sustained traffic can still amplify Auth/Firestore latency, quota and cost.
-  Only retain rooms the future UI needs. No polling or unlimited reconnect exists.
-- A structured roomId on ReceiveMessage is the preferred separately approved
-  backend improvement before efficient live multi-room UI integration. Also
-  approve structured closure/access-loss notifications, gap recovery and a real
-  send acknowledgement/idempotency strategy if required; none is assumed here.
+  existing server eligibility/membership checks. The current backend includes
+  roomId on ReceiveMessage, so a normal live message hint causes the two
+  authorized GETs for that room only. Legacy unscoped hints may still cause two
+  GETs per joined room. Coalescing and the capped foreground recovery schedule
+  bound retries, but sustained traffic can still amplify Auth/Firestore latency,
+  quota and cost. Only retain rooms the UI needs; there is no periodic polling.
+- Structured closure/access-loss notifications and a replay cursor/snapshot are
+  still absent. Reconnect fetches the newest page per watched room and cannot
+  guarantee full recovery when more messages were missed than fit on that page.
+  The existing send acknowledgement/idempotency behavior remains unchanged.
 - Preserve the existing **single-instance backend deployment restriction**.
   Process-local server subscriptions/revalidation cannot become distributed-safe
   merely by adding this client manager. No backplane or distributed fix was added.

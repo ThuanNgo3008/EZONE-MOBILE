@@ -18,14 +18,15 @@ namespace WebChatEIU.Services
 
         public async Task<FirebaseChatMessage> SendMessageAsync(
             string roomId, string senderId, string content,
-            CancellationToken cancellationToken = default) =>
-            (await PersistAsync(roomId, senderId, content, cancellationToken)).Message;
+            CancellationToken cancellationToken = default, string? idempotencyKey = null) =>
+            (await PersistAsync(roomId, senderId, content, cancellationToken, idempotencyKey)).Message;
 
         public async Task<FirebasePersistedMessage> PersistAsync(
             string roomId,
             string senderId,
             string content,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            string? idempotencyKey = null)
         {
             if (string.IsNullOrWhiteSpace(roomId) ||
                 roomId.Contains('/') ||
@@ -40,6 +41,10 @@ namespace WebChatEIU.Services
                 throw new ArgumentException("Invalid message content.");
             }
 
+            if (idempotencyKey is not null &&
+                !System.Text.RegularExpressions.Regex.IsMatch(idempotencyKey, "^[a-f0-9]{32}$"))
+                throw new ArgumentException("Invalid idempotency key.");
+
             var canonicalContent = content.Trim();
             await _moderation.EvaluateAsync(roomId, senderId, canonicalContent, cancellationToken);
 
@@ -47,9 +52,10 @@ namespace WebChatEIU.Services
                 .Collection("chatRooms")
                 .Document(roomId);
 
-            var messageReference = roomReference
-                .Collection("messages")
-                .Document();
+            var messages = roomReference.Collection("messages");
+            var messageReference = idempotencyKey is null
+                ? messages.Document()
+                : messages.Document(idempotencyKey);
 
             var message = new FirebaseChatMessage
             {
@@ -59,7 +65,7 @@ namespace WebChatEIU.Services
                 CreatedAt = Timestamp.FromDateTime(DateTime.UtcNow)
             };
 
-            var senderRole = await _firestoreDb.RunTransactionAsync(async transaction =>
+            return await _firestoreDb.RunTransactionAsync(async transaction =>
             {
                 var snapshot = await transaction
                     .GetSnapshotAsync(roomReference);
@@ -77,6 +83,20 @@ namespace WebChatEIU.Services
                 {
                     throw new UnauthorizedAccessException(
                         "User is not a member of this room.");
+                }
+
+                DocumentSnapshot? existingSnapshot = null;
+                if (idempotencyKey is not null)
+                {
+                    existingSnapshot = await transaction.GetSnapshotAsync(messageReference);
+                    if (existingSnapshot.Exists)
+                    {
+                        var existing = existingSnapshot.ConvertTo<FirebaseChatMessage>();
+                        if (existing.SenderId != senderId || existing.Content != canonicalContent)
+                            throw new FirebaseMessageIdempotencyConflictException();
+                        return new FirebasePersistedMessage(existing, roomId,
+                            room.User1Id == senderId ? "User1" : "User2", Created: false);
+                    }
                 }
 
 
@@ -134,10 +154,29 @@ namespace WebChatEIU.Services
 
                 transaction.Update(roomReference, updates);
 
-                return senderRole;
+                return new FirebasePersistedMessage(message, roomId, senderRole);
             }, cancellationToken: cancellationToken);
+        }
 
-            return new FirebasePersistedMessage(message, roomId, senderRole);
+        public async Task<(FirebaseChatMessage? Message, string User1Id)> GetMessageAsync(
+            string roomId, string userId, string messageId, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(roomId) || roomId.Contains('/') ||
+                string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(messageId) ||
+                messageId.Contains('/') || messageId is "." or "..")
+                throw new ArgumentException("Invalid room or message.");
+
+            var roomReference = _firestoreDb.Collection("chatRooms").Document(roomId);
+            var roomSnapshot = await roomReference.GetSnapshotAsync(cancellationToken);
+            if (!roomSnapshot.Exists) throw new InvalidOperationException("Room not found.");
+            var room = roomSnapshot.ConvertTo<FirebaseChatRoom>();
+            if (room.User1Id != userId && room.User2Id != userId)
+                throw new UnauthorizedAccessException("User is not a member of this room.");
+
+            var messageSnapshot = await roomReference.Collection("messages").Document(messageId)
+                .GetSnapshotAsync(cancellationToken);
+            return (messageSnapshot.Exists ? messageSnapshot.ConvertTo<FirebaseChatMessage>() : null,
+                room.User1Id);
         }
 
         public async Task<bool> MarkReadAsync(

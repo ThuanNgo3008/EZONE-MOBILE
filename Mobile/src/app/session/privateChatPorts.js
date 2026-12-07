@@ -108,7 +108,8 @@ export function createPrivateChatPorts({
                   ? method === 'POST' &&
                   path === '/firebase-chat-messages' &&
                   typeof body?.roomId === 'string' &&
-                  typeof body?.content === 'string'
+                  typeof body?.content === 'string' &&
+                  /^[a-f0-9]{32}$/.test(body?.idempotencyKey)
                   : readReceipt
                     ? method === 'POST' &&
                     typeof path === 'string' &&
@@ -242,6 +243,7 @@ export function createPrivateChatPorts({
                                   ? {
                                     roomId: body.roomId,
                                     content: body.content,
+                                    idempotencyKey: body.idempotencyKey,
                                   }
                                   : readReceipt
                                     ? {

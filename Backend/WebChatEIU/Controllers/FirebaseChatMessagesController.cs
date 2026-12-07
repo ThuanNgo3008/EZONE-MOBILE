@@ -72,9 +72,13 @@ namespace WebChatEIU.Controllers
 
             try
             {
+                if (request.IdempotencyKey is not null &&
+                    !System.Text.RegularExpressions.Regex.IsMatch(request.IdempotencyKey, "^[a-f0-9]{32}$"))
+                    return BadRequest(new { code = "invalid_idempotency_key" });
+
                 var message = await _dispatcher.SendAsync(request.RoomId,
                     new(session.Uid, session.AuthenticatedAt, session.ExpiresAt), request.Content,
-                    HttpContext.RequestAborted);
+                    HttpContext.RequestAborted, request.IdempotencyKey);
 
                 return Ok(new
                 {
@@ -88,6 +92,10 @@ namespace WebChatEIU.Controllers
             {
                 return StatusCode(error.Code == "chat_restricted" ? 423 : error.Code == "moderation_unavailable" ? 503 : 422,
                     new { code = error.Code, caseId = error.CaseId, rejected = true });
+            }
+            catch (FirebaseMessageIdempotencyConflictException)
+            {
+                return Conflict(new { code = "idempotency_conflict" });
             }
             catch (ArgumentException ex)
             {
@@ -239,6 +247,56 @@ namespace WebChatEIU.Controllers
             }
         }
 
+        [HttpGet("{roomId}/{messageId}")]
+        public async Task<IActionResult> GetMessage(string roomId, string messageId)
+        {
+            string? currentUserId =
+                User.FindFirst("user_id")?.Value
+                ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                ?? User.FindFirst("sub")?.Value;
+
+            if (string.IsNullOrWhiteSpace(currentUserId) ||
+                HttpContext.Items[FirebaseBearerSession.ValidatedSessionKey]
+                    is not FirebaseBearerSession.Session session || session.Uid != currentUserId)
+                return Unauthorized();
+
+            var currentUser = await _userService.ReadCallerAsync(
+                HttpContext, currentUserId, HttpContext.RequestAborted);
+            if (currentUser == null || !currentUser.IsActive || currentUser.IsBanned || currentUser.IsDeleted)
+                return Forbid();
+
+            try
+            {
+                var result = await _messageService.GetMessageAsync(
+                    roomId, currentUserId, messageId, HttpContext.RequestAborted);
+                if (result.Message is null) return NotFound();
+
+                var message = result.Message;
+                return Ok(new
+                {
+                    message.MessageId,
+                    SenderRole = message.SenderId == result.User1Id ? "User1" : "User2",
+                    Content = message.Recalled ? "" : message.Content,
+                    message.Kind, message.Version, message.Recalled,
+                    EditedAt = message.EditedAt?.ToDateTime(),
+                    RecalledAt = message.RecalledAt?.ToDateTime(),
+                    CreatedAt = message.CreatedAt.ToDateTime()
+                });
+            }
+            catch (ArgumentException)
+            {
+                return BadRequest("Invalid message request.");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return Forbid();
+            }
+            catch (InvalidOperationException)
+            {
+                return NotFound("Room not found.");
+            }
+        }
+
     }
 
     public class SendFirebaseMessageRequest
@@ -246,6 +304,8 @@ namespace WebChatEIU.Controllers
         public string RoomId { get; set; } = string.Empty;
 
         public string Content { get; set; } = string.Empty;
+
+        public string? IdempotencyKey { get; set; }
     }
 
     public class MarkFirebaseMessageReadRequest

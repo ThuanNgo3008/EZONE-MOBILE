@@ -51,6 +51,8 @@ function entry(development, qa, preview = true) {
         return { default: components.preview };
       if (id === './src/navigation/AppNavigator')
         return { default: components.legacy };
+      if (id === './src/app/OfficialApp')
+        return { default: components.legacy };
       throw new Error('Unexpected entry import: ' + id);
     },
   });

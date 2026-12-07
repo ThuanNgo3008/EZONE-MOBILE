@@ -35,6 +35,11 @@ class MainActivity : ReactActivity() {
         ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
         ?.emit("EZonePushOpened", null)
     }
+    if (intent.action == EZoneNotificationState.OPEN_CALL) {
+      (application as MainApplication).reactHost.currentReactContext
+        ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        ?.emit("EZoneCallPushOpened", null)
+    }
   }
 
   /**

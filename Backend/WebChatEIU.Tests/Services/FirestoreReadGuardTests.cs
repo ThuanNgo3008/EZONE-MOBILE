@@ -74,6 +74,82 @@ public sealed class FirestoreReadGuardTests
     }
 
     [Fact]
+    public async Task MockedCallAuthorizationReadDocumentsAreCountedByOperation()
+    {
+        var transport = new FakeInvoker();
+        var logger = new TestLogger();
+        var client = Client(transport, logger, new TestClock());
+        var request = new GetDocumentRequest
+        {
+            Name = "projects/demo-test/databases/(default)/documents/synthetic/document"
+        };
+
+        async Task<int> Measure(string operation, int documentReads)
+        {
+            var firstLog = logger.Messages.Count;
+            using (FirestoreReadGuard.Enter(operation))
+            {
+                for (var index = 0; index < documentReads; index++)
+                    await client.GetDocumentAsync(request);
+            }
+
+            var lines = logger.Messages.Skip(firstLog).ToArray();
+            Assert.Equal(documentReads, lines.Length);
+            Assert.All(lines, line => Assert.Contains(operation, line));
+            return lines.Sum(line => int.Parse(line.Split("estimated ", StringSplitOptions.None)[1]
+                .Split(';', StringSplitOptions.None)[0]));
+        }
+
+        // Before the expected-peer path, the mocked UpdateCall read shape was:
+        // two account profiles + one preflight room + five Reveal transaction docs.
+        var before = await Measure("SignalR UpdateCall heartbeat authorization (baseline)", 8);
+        // The optimized call path lets the authoritative transaction validate the
+        // server-owned peer pair, removing only the duplicate preflight room read.
+        var after = await Measure("SignalR UpdateCall heartbeat authorization", 7);
+
+        Assert.Equal(8, before);
+        Assert.Equal(7, after);
+        Assert.Equal(1, before - after);
+        Assert.Equal(15, transport.Calls);
+    }
+
+    [Fact]
+    public async Task OperationSummaryAggregatesRpcsDocumentsErrorsReadsAndLatencyWithoutPaths()
+    {
+        var clock = new TestClock();
+        var transport = new FakeInvoker();
+        var logger = new TestLogger();
+        var client = Client(transport, logger, clock);
+        var request = new GetDocumentRequest
+        {
+            Name = "projects/demo-test/databases/(default)/documents/private-user-path"
+        };
+
+        using (FirestoreReadGuard.Enter("GET api/firebase-chat-rooms/{roomId}"))
+            await client.GetDocumentAsync(request);
+
+        transport.Exhausted = true;
+        using (FirestoreReadGuard.Enter("GET api/firebase-chat-rooms/{roomId}"))
+            await Assert.ThrowsAsync<FirestoreQuotaException>(async () => await client.GetDocumentAsync(request));
+
+        clock.Now = clock.Now.AddMinutes(3);
+        transport.Exhausted = false;
+        await client.GetDocumentAsync(request); // The next window flushes the prior aggregate.
+
+        var summary = Assert.Single(logger.Messages, message =>
+            message.Contains("Firestore operation summary", StringComparison.Ordinal));
+        Assert.Contains("GET api/firebase-chat-rooms/{roomId}", summary);
+        Assert.Contains("RPCs 2", summary);
+        Assert.Contains("estimated reads 1", summary);
+        Assert.Contains("documents 1", summary);
+        Assert.Contains("errors 1", summary);
+        Assert.Contains("ResourceExhausted:1", summary);
+        Assert.Contains("average latency", summary);
+        Assert.Contains("maximum latency", summary);
+        Assert.DoesNotContain("private-user-path", summary);
+    }
+
+    [Fact]
     public async Task MinuteAndLocalWindowLimitsSurviveRestart()
     {
         using var storage = new TestBudgetDirectory();

@@ -101,7 +101,9 @@ namespace WebChatEIU
         {
             var settings = FirestoreSettings.GetDefault();
             settings.Interceptor = new FirestoreReadGuard(
-                logging.CreateLogger<FirestoreReadGuard>(), TimeProvider.System, demo, budgetFile);
+                logging.CreateLogger<FirestoreReadGuard>(), TimeProvider.System, demo, budgetFile,
+                demoPerLocalWindow: int.TryParse(Environment.GetEnvironmentVariable("EZ_FIRESTORE_DEMO_READ_LIMIT"), out var limit)
+                    ? limit : 12000);
             return FirestoreDb.Create(FirebaseProject, new FirestoreClientBuilder { Settings = settings }.Build());
         }
 
@@ -109,7 +111,6 @@ namespace WebChatEIU
         {
             services.AddMemoryCache();
             services.AddSingleton<CloudDemoAccounts>();
-            services.AddScoped<FirebaseTokenService>();
             services.AddScoped<FirebaseMatchEligibilityService>();
             services.AddScoped<FirebaseAuthService>();
             services.AddScoped<FirebaseUserService>();

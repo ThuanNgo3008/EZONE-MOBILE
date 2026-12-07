@@ -25,6 +25,10 @@ jest.mock('react-native-svg', () => ({
 jest.mock('react-native', () => {
   const R = require('react');
   return {
+    AppState: {
+      currentState: 'active',
+      addEventListener: () => ({ remove: jest.fn() }),
+    },
     Text: 'Text',
     View: 'View',
     Pressable: 'Pressable',

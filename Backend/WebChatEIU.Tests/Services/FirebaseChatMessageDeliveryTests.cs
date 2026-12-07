@@ -33,10 +33,12 @@ public sealed class FirebaseChatMessageDeliveryTests
 
     private sealed class Writer : IFirebaseChatMessageWriter
     {
-        public Func<string, string, string, CancellationToken, Task<FirebasePersistedMessage>> Save = (_, _, _, _) => Task.FromResult(Saved());
+        public Func<string, string, string, CancellationToken, string?, Task<FirebasePersistedMessage>> Save = (_, _, _, _, _) => Task.FromResult(Saved());
         public int Calls;
-        public Task<FirebasePersistedMessage> PersistAsync(string roomId, string uid, string content, CancellationToken token)
-        { Calls++; return Save(roomId, uid, content, token); }
+        public string? LastIdempotencyKey;
+        public Task<FirebasePersistedMessage> PersistAsync(string roomId, string uid, string content,
+            CancellationToken token, string? idempotencyKey = null)
+        { Calls++; LastIdempotencyKey = idempotencyKey; return Save(roomId, uid, content, token, idempotencyKey); }
     }
     private sealed class Notifier : IFirebaseChatMessageNotifier
     {
@@ -82,7 +84,7 @@ public sealed class FirebaseChatMessageDeliveryTests
     public async Task PersistenceCompletesBeforeOneNotification_UsesOnlyAuthoritativeValues()
     {
         var gate = new TaskCompletionSource<FirebasePersistedMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var writer = new Writer { Save = (room, uid, content, _) => {
+        var writer = new Writer { Save = (room, uid, content, _, _) => {
             Assert.Equal("room-ab", room); Assert.Equal("user-a", uid); Assert.Equal("input text", content);
             return gate.Task;
         }};
@@ -106,6 +108,37 @@ public sealed class FirebaseChatMessageDeliveryTests
         Assert.Equal("User1", legacy.SenderRole);
         Assert.Equal("Stored text", legacy.Content);
     }
+
+    [Fact]
+    public async Task IdempotentExistingMessageReturnsSameReceiptWithoutDuplicateNotification()
+    {
+        const string key = "0123456789abcdef0123456789abcdef";
+        var existing = Saved() with
+        {
+            Message = new FirebaseChatMessage
+            {
+                MessageId = key,
+                SenderId = "user-a",
+                Content = "same text",
+                CreatedAt = Timestamp.FromDateTime(new DateTime(2026, 11, 22, 0, 0, 0, DateTimeKind.Utc))
+            },
+            Created = false
+        };
+        var writer = new Writer { Save = (_, _, _, _, idempotencyKey) =>
+        {
+            Assert.Equal(key, idempotencyKey);
+            return Task.FromResult(existing);
+        }};
+        var notifier = new Notifier();
+
+        var receipt = await Dispatcher(writer, notifier).SendAsync(
+            "room-ab", Sender, "same text", idempotencyKey: key);
+
+        Assert.Equal(key, receipt.MessageId);
+        Assert.Equal(key, writer.LastIdempotencyKey);
+        Assert.Equal(1, writer.Calls);
+        Assert.Equal(0, notifier.Calls);
+    }
     private sealed record LegacyMessage(string MessageId, string SenderRole, string Content, DateTime CreatedAt);
 
     [Theory]
@@ -121,7 +154,7 @@ public sealed class FirebaseChatMessageDeliveryTests
             "validation" => new ArgumentException("Invalid message."),
             _ => new IOException("Store unavailable")
         };
-        var writer = new Writer { Save = (_, _, _, _) => Task.FromException<FirebasePersistedMessage>(error) };
+        var writer = new Writer { Save = (_, _, _, _, _) => Task.FromException<FirebasePersistedMessage>(error) };
         var notifier = new Notifier();
         Assert.Same(error, await Assert.ThrowsAnyAsync<Exception>(() => Dispatcher(writer, notifier).SendAsync("room-ab", Sender, "text")));
         Assert.Equal(0, notifier.Calls);
@@ -148,7 +181,7 @@ public sealed class FirebaseChatMessageDeliveryTests
     public async Task RequestCancellationAfterCommitDoesNotRepeatOrUndoPersistence()
     {
         using var cancelled = new CancellationTokenSource();
-        var writer = new Writer { Save = (_, _, _, _) => { cancelled.Cancel(); return Task.FromResult(Saved()); } };
+        var writer = new Writer { Save = (_, _, _, _, _) => { cancelled.Cancel(); return Task.FromResult(Saved()); } };
         var notifier = new Notifier { Send = (_, _, token) => { Assert.False(token.IsCancellationRequested); return Task.CompletedTask; } };
         Assert.Equal("server-message", (await Dispatcher(writer, notifier).SendAsync("room-ab", Sender, "text", cancelled.Token)).MessageId);
         Assert.Equal(1, writer.Calls);

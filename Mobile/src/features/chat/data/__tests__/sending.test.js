@@ -24,7 +24,10 @@ const ack = (id = 'saved-1', content = 'Xin chào') => ({
   content,
   createdAt: '2026-11-01T10:02:00Z',
 });
-function sendServer(h, respond = () => http(200, ack())) {
+function sendServer(h, respond = request => {
+  const body = JSON.parse(request.body);
+  return http(200, ack(body.idempotencyKey, body.content.trim()));
+}) {
   h.server.override = (url, request) =>
     url.endsWith('/firebase-chat-messages') && request.method === 'POST'
       ? respond(request)
@@ -43,12 +46,14 @@ test('authoritative POST uses the private session, exact DTO and real ID/role/ti
   expect(posts(h)).toHaveLength(1);
   const [url, request] = posts(h)[0];
   expect(url).toBe('http://127.0.0.1:5999/api/firebase-chat-messages');
-  expect(JSON.parse(request.body)).toEqual({
-    roomId: 'room-a',
-    content: '  Xin chào  ',
-  });
+  const body = JSON.parse(request.body);
+  expect(body).toMatchObject({ roomId: 'room-a', content: 'Xin chào' });
+  expect(body.idempotencyKey).toMatch(/^[a-f0-9]{32}$/);
   expect(request.headers.Authorization).toMatch(/^Bearer fixture-token-a-/);
-  expect(h.store.getSnapshot().transcripts['room-a'].messages).toEqual([ack()]);
+  const sentKey = JSON.parse(request.body).idempotencyKey;
+  expect(h.store.getSnapshot().transcripts['room-a'].messages).toEqual([
+    ack(sentKey, 'Xin chào'),
+  ]);
   expect(h.store.getSnapshot().transcripts['room-b']).toBeUndefined();
   expect(h.connections).toHaveLength(0);
   expect(JSON.stringify(h.store.getSnapshot())).not.toContain('fixture-token');
@@ -64,17 +69,16 @@ test.each(['', '   ', 'x'.repeat(2001), null])(
     expect(posts(h)).toHaveLength(0);
   },
 );
-test('2000 UTF-16 code units are accepted and no invented idempotency key is sent', async () => {
+test('2000 UTF-16 code units are accepted with a stable opaque idempotency key', async () => {
   const h = await setup();
   const content = 'x'.repeat(2000);
-  sendServer(h, () => http(200, ack('long', content)));
+  sendServer(h, request => http(200, ack(JSON.parse(request.body).idempotencyKey, content)));
   expect((await h.store.sendMessage('room-a', content)).outcome).toBe(
     'confirmed',
   );
-  expect(Object.keys(JSON.parse(posts(h)[0][1].body))).toEqual([
-    'roomId',
-    'content',
-  ]);
+  const body = JSON.parse(posts(h)[0][1].body);
+  expect(body).toMatchObject({ roomId: 'room-a', content });
+  expect(body.idempotencyKey).toMatch(/^[a-f0-9]{32}$/);
 });
 test.each(['Closed', 'Temporary', 'AwaitingDecision'])(
   '%s is rejected by fresh preflight without POST',
@@ -112,7 +116,7 @@ test.each([400, 401, 403, 409])(
   },
 );
 test.each([404, 500, 503, 200])(
-  'ambiguous POST %i locks resubmission; history cannot prove the outcome',
+  'ambiguous POST %i stays locked until exact-message reconciliation',
   async status => {
     const h = await setup();
     sendServer(h, () => http(status, {}));
@@ -127,15 +131,131 @@ test.each([404, 500, 503, 200])(
     expect(h.session.getSnapshot().status).toBe('authenticated');
   },
 );
+test('reconciliation finds the exact saved message and unlocks without another POST', async () => {
+  const h = await setup();
+  sendServer(h, () => http(503, {}));
+  await h.store.sendMessage('room-a', 'Xin chào');
+  const sentBody = JSON.parse(posts(h)[0][1].body);
+  const key = sentBody.idempotencyKey;
+  expect(key).toMatch(/^[a-f0-9]{32}$/);
+  expect(h.store.getSnapshot().sends['room-a']).not.toHaveProperty('idempotencyKey');
+  expect(JSON.stringify(h.store.getSnapshot())).not.toContain(key);
+
+  let exactLookups = 0;
+  h.server.override = (url, request) => {
+    if (request.method === 'GET' && url.endsWith(`/firebase-chat-messages/room-a/${key}`)) {
+      exactLookups += 1;
+      return http(200, ack(key, 'Xin chào'));
+    }
+    if (request.method === 'POST' && url.endsWith('/firebase-chat-messages')) {
+      const body = JSON.parse(request.body);
+      return http(200, ack(body.idempotencyKey, body.content.trim()));
+    }
+    return undefined;
+  };
+  expect(await h.store.reconcileSend('room-a')).toMatchObject({
+    accepted: true,
+    outcome: 'confirmed',
+  });
+  expect(exactLookups).toBe(1);
+  expect(posts(h)).toHaveLength(1);
+  expect(h.store.getSnapshot().sends['room-a'].outcome).toBe('confirmed');
+  expect(h.store.getSnapshot().transcripts['room-a'].messages).toEqual([
+    ack(key, 'Xin chào'),
+  ]);
+  expect((await h.store.sendMessage('room-a', 'Tin nhắn tiếp theo')).outcome).toBe('confirmed');
+  expect(posts(h)).toHaveLength(2);
+});
+test('confirmed absence plus an Active room retries once with the original idempotency key', async () => {
+  const h = await setup();
+  sendServer(h, () => http(503, {}));
+  await h.store.sendMessage('room-a', 'Xin chào');
+  const firstBody = JSON.parse(posts(h)[0][1].body);
+  h.server.override = (url, request) => {
+    if (request.method === 'GET' && url.endsWith(`/firebase-chat-messages/room-a/${firstBody.idempotencyKey}`))
+      return http(404);
+    if (request.method === 'POST' && url.endsWith('/firebase-chat-messages')) {
+      const body = JSON.parse(request.body);
+      return http(200, ack(body.idempotencyKey, body.content.trim()));
+    }
+    return undefined;
+  };
+  expect(await h.store.reconcileSend('room-a')).toMatchObject({ accepted: true, outcome: 'confirmed' });
+  expect(posts(h)).toHaveLength(2);
+  const retriedBody = JSON.parse(posts(h)[1][1].body);
+  expect(retriedBody.idempotencyKey).toBe(firstBody.idempotencyKey);
+  expect(retriedBody.content).toBe(firstBody.content);
+  expect(h.store.getSnapshot().transcripts['room-a'].messages).toHaveLength(1);
+});
+test('confirmed absence in a Closed room does not retry the pending write', async () => {
+  const h = await setup();
+  sendServer(h, () => http(503, {}));
+  await h.store.sendMessage('room-a', 'Xin chào');
+  const key = JSON.parse(posts(h)[0][1].body).idempotencyKey;
+  h.server.override = (url, request) => {
+    if (request.method === 'GET' && url.endsWith(`/firebase-chat-messages/room-a/${key}`))
+      return http(404);
+    if (request.method === 'GET' && url.endsWith('/firebase-chat-rooms/room-a'))
+      return http(200, detailDto('room-a', 'Closed'));
+    return undefined;
+  };
+  expect((await h.store.reconcileSend('room-a')).outcome).toBe('uncertain');
+  expect(posts(h)).toHaveLength(1);
+});
+test('failed exact lookup preserves uncertain state and never retries', async () => {
+  const h = await setup();
+  sendServer(h, () => http(503, {}));
+  await h.store.sendMessage('room-a', 'Xin chào');
+  h.server.override = (url, request) => {
+    if (request.method === 'GET' && url.includes('/firebase-chat-messages/room-a/'))
+      throw new Error('offline');
+    return undefined;
+  };
+  expect((await h.store.reconcileSend('room-a')).outcome).toBe('uncertain');
+  expect((await h.store.sendMessage('room-a', 'Xin chào')).outcome).toBe('uncertain');
+  expect(posts(h)).toHaveLength(1);
+  expect(h.store.getSnapshot().sends['room-a'].reconciling).toBe(false);
+});
+test('idempotency conflict remains locked until a later exact read resolves it', async () => {
+  const h = await setup();
+  sendServer(h, () => http(503, {}));
+  await h.store.sendMessage('room-a', 'Xin chào');
+  const original = JSON.parse(posts(h)[0][1].body);
+  h.server.override = (url, request) => {
+    if (request.method === 'GET' && url.endsWith(`/firebase-chat-messages/room-a/${original.idempotencyKey}`))
+      return http(404);
+    if (request.method === 'POST' && url.endsWith('/firebase-chat-messages'))
+      return http(409, { code: 'idempotency_conflict' });
+    return undefined;
+  };
+  expect((await h.store.reconcileSend('room-a')).outcome).toBe('uncertain');
+  expect(posts(h)).toHaveLength(2);
+  expect(JSON.parse(posts(h)[1][1].body).idempotencyKey).toBe(original.idempotencyKey);
+  expect((await h.store.sendMessage('room-a', 'Xin chào')).outcome).toBe('uncertain');
+  expect(posts(h)).toHaveLength(2);
+});
+test('an exact lookup with the wrong sender remains uncertain and does not retry', async () => {
+  const h = await setup();
+  sendServer(h, () => http(503, {}));
+  await h.store.sendMessage('room-a', 'Xin chào');
+  const key = JSON.parse(posts(h)[0][1].body).idempotencyKey;
+  h.server.override = (url, request) => request.method === 'GET' && url.endsWith(`/firebase-chat-messages/room-a/${key}`)
+    ? http(200, { ...ack(key), senderRole: 'User2' })
+    : undefined;
+  expect((await h.store.reconcileSend('room-a')).outcome).toBe('uncertain');
+  expect(posts(h)).toHaveLength(1);
+  expect(h.store.getSnapshot().sends['room-a'].outcome).toBe('uncertain');
+});
 test.each([
   'network',
   'unreadable',
   'wrong-role',
   'missing-time',
   'wrong-content',
+  'wrong-id',
 ])('unsafe acknowledgement %s remains uncertain', async kind => {
   const h = await setup();
-  sendServer(h, () => {
+  sendServer(h, request => {
     if (kind === 'network') throw new Error('sensitive internal error');
     if (kind === 'unreadable')
       return {
@@ -144,13 +264,15 @@ test.each([
           throw new Error('private');
         },
       };
+    const key = JSON.parse(request.body).idempotencyKey;
     return http(200, {
-      ...ack(),
+      ...ack(kind === 'wrong-id' ? 'some-other-id' : key,
+        kind === 'wrong-content' ? 'other' : 'Xin chào'),
       ...(kind === 'wrong-role'
         ? { senderRole: 'User2' }
         : kind === 'missing-time'
         ? { createdAt: null }
-        : { content: 'other' }),
+        : {}),
     });
   });
   await h.store.sendMessage('room-a', 'Xin chào');
@@ -168,7 +290,7 @@ test('duplicate taps share one pending write; no optimistic message exists', asy
   expect(posts(h)).toHaveLength(1);
   expect(h.store.getSnapshot().sends['room-a'].outcome).toBe('sending');
   expect(h.store.getSnapshot().transcripts['room-a']).toBeUndefined();
-  gate.resolve(http(200, ack()));
+  gate.resolve(http(200, ack(JSON.parse(posts(h)[0][1].body).idempotencyKey, 'Xin chào')));
   expect(await Promise.all([one, two])).toEqual([
     { accepted: true, outcome: 'confirmed' },
     { accepted: true, outcome: 'confirmed' },
@@ -191,11 +313,16 @@ test('late pre-send history cannot erase a confirmation; REST overlap deduplicat
     http(200, { messages: [], nextCursor: null, hasMore: false }),
   );
   await load;
-  expect(h.store.getSnapshot().transcripts['room-a'].messages).toEqual([ack()]);
+  const idempotencyKey = JSON.parse(posts(h)[0][1].body).idempotencyKey;
+  expect(h.store.getSnapshot().transcripts['room-a'].messages).toEqual([
+    ack(idempotencyKey, 'Xin chào'),
+  ]);
   sendServer(h);
-  h.server.messages.set('room-a', [ack()]);
+  h.server.messages.set('room-a', [ack(idempotencyKey, 'Xin chào')]);
   await h.store.reconcileMessages('room-a');
-  expect(h.store.getSnapshot().transcripts['room-a'].messages).toEqual([ack()]);
+  expect(h.store.getSnapshot().transcripts['room-a'].messages).toEqual([
+    ack(idempotencyKey, 'Xin chào'),
+  ]);
 });
 test.each(['logout', 'switch'])(
   'pending result after %s cannot update another account',
@@ -207,7 +334,7 @@ test.each(['logout', 'switch'])(
     await ticks();
     if (action === 'logout') await h.session.signOut();
     else await h.signIn('b');
-    gate.resolve(http(200, ack()));
+    gate.resolve(http(200, ack(JSON.parse(posts(h)[0][1].body).idempotencyKey, 'Xin chào')));
     expect((await send).accepted).toBe(false);
     expect(h.store.getSnapshot().transcripts).toEqual({});
     expect(h.store.getSnapshot().sends).toEqual({});
@@ -269,7 +396,7 @@ test('concurrent rooms remain independent; uncertainty in one cannot block anoth
   sendServer(h, request =>
     JSON.parse(request.body).roomId === 'room-a'
       ? http(503)
-      : http(200, ack('saved-b')),
+      : http(200, ack(JSON.parse(request.body).idempotencyKey, 'Xin chào')),
   );
   await h.store.sendMessage('room-a', 'Xin chào');
   expect((await h.store.sendMessage('room-b', 'Xin chào')).outcome).toBe(
@@ -278,7 +405,7 @@ test('concurrent rooms remain independent; uncertainty in one cannot block anoth
   expect(h.store.getSnapshot().transcripts['room-a']).toBeUndefined();
   expect(
     h.store.getSnapshot().transcripts['room-b'].messages[0].messageId,
-  ).toBe('saved-b');
+  ).toBe(JSON.parse(posts(h)[1][1].body).idempotencyKey);
   expect(h.store.getSnapshot().sends['room-a'].outcome).toBe('uncertain');
 });
 test('membership revocation while sending cannot leave a spinner or resurrect cached messages', async () => {
@@ -293,7 +420,7 @@ test('membership revocation while sending cannot leave a spinner or resurrect ca
   await expect(h.store.reconcileMessages('room-a')).rejects.toMatchObject({
     code: 'forbidden',
   });
-  gate.resolve(http(200, ack()));
+  gate.resolve(http(200, ack(JSON.parse(posts(h)[0][1].body).idempotencyKey, 'Xin chào')));
   expect((await send).accepted).toBe(false);
   expect(h.store.getSnapshot().transcripts['room-a']).toBeUndefined();
   expect(h.store.getSnapshot().sends['room-a']).toMatchObject({
@@ -330,6 +457,7 @@ test('private send capability cannot call arbitrary endpoints or forward caller 
     body: {
       roomId: 'room-a',
       content: 'Xin chào',
+      idempotencyKey: '0123456789abcdef0123456789abcdef',
       senderId: 'forged',
       messageId: 'invented',
     },
@@ -337,6 +465,7 @@ test('private send capability cannot call arbitrary endpoints or forward caller 
   expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
     roomId: 'room-a',
     content: 'Xin chào',
+    idempotencyKey: '0123456789abcdef0123456789abcdef',
   });
   expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe(
     'Bearer synthetic-private-token',

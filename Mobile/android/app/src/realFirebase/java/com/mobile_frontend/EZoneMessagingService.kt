@@ -19,7 +19,14 @@ class EZoneMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (message.data["type"] != "chat") return
+        when (message.data["type"]) {
+            "call" -> {
+                handleCallMessage(message)
+                return
+            }
+            "chat" -> Unit
+            else -> return
+        }
         if (BuildConfig.DEBUG) Log.i("EZonePush", "Chat push received; foreground=${EZoneNotificationState.foreground}")
         if (EZoneNotificationState.foreground) return
         val binding = message.data[EZoneNotificationState.BINDING]
@@ -67,5 +74,56 @@ class EZoneMessagingService : FirebaseMessagingService() {
                 .build())
             if (BuildConfig.DEBUG) Log.i("EZonePush", "Chat notification posted")
         }
+    }
+
+    private fun handleCallMessage(message: RemoteMessage) {
+        val data = message.data
+        val callId = data["callId"] ?: return
+        val binding = data[EZoneNotificationState.BINDING]
+        if (data["event"] == "cancel") {
+            EZoneNotificationState.cancelCall(this, callId, binding)
+            return
+        }
+        if (data["event"] != "invite") return
+        val expiresAt = data["expiresAt"]?.toLongOrNull() ?: return
+        val notifications = getSystemService(NotificationManager::class.java)
+        if (!notifications.areNotificationsEnabled()) {
+            if (BuildConfig.DEBUG) Log.i("EZonePush", "Call notification blocked by app permission")
+            return
+        }
+        val vietnamese = data["language"] != "en"
+        EZoneNotificationState.channel(this, vietnamese)
+        if (android.os.Build.VERSION.SDK_INT >= 26 &&
+            notifications.getNotificationChannel(EZoneNotificationState.CALL_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            if (BuildConfig.DEBUG) Log.i("EZonePush", "Call notification blocked by channel settings")
+            return
+        }
+        if (!EZoneNotificationState.postCall(this, callId, binding, expiresAt)) return
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = EZoneNotificationState.OPEN_CALL
+            setData(Uri.fromParts("ezone-call", callId, null))
+            putExtra(EZoneNotificationState.CALL_ID, callId)
+            putExtra(EZoneNotificationState.BINDING, binding)
+            putExtra("expiresAt", expiresAt)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val tap = PendingIntent.getActivity(this, callId.hashCode(), intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val builder = if (android.os.Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, EZoneNotificationState.CALL_CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this).setDefaults(Notification.DEFAULT_SOUND)
+        }
+        notifications.notify(callId, 1, builder
+            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle(if (vietnamese) "Cuộc gọi EZone đến" else "Incoming EZone call")
+            .setContentText(if (vietnamese) "Nhấn để mở EZone và trả lời" else "Tap to open EZone and respond")
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_CALL)
+            .build())
+        if (BuildConfig.DEBUG) Log.i("EZonePush", "Incoming call notification posted")
     }
 }

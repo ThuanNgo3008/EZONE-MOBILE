@@ -18,6 +18,7 @@ export default function LoginScreen({
   onAccountSignOut,
   onRefreshAccountStatus,
   onAppeals,
+  onSafetySupport,
 }) {
   const { t } = useTranslation();
   const [email, setEmail] = useState('');
@@ -30,6 +31,7 @@ export default function LoginScreen({
     return (
       <BannedSupportPanel
         onAppeals={onAppeals}
+        onSafetySupport={onSafetySupport}
         onSubmitAppeal={onSubmitAccountAppeal}
         onGetStatus={onGetAccountSupportStatus}
         onSignOut={onAccountSignOut}

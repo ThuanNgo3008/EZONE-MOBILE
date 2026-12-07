@@ -108,7 +108,7 @@ test('account switching and logout change the account-scoped navigation key', as
   expect(current.session.accountKey).toBeNull();
   expect(ports.getInvalidationCount()).toBeGreaterThan(0);
 });
-test('only a registration receipt opens restricted verification; sync 400 does not authorize', async () => {
+test('only a registration receipt opens restricted verification; unavailable lookup stays restricted', async () => {
   ports.setScenario('verification');
   await act(async () => {
     await current.actions.register(fixtureInput('a'));
@@ -120,8 +120,8 @@ test('only a registration receipt opens restricted verification; sync 400 does n
   await act(async () => {
     await current.actions.refreshVerificationStatus();
   });
-  expect(current.session.status).toBe(S.RESTORE_UNAVAILABLE);
-  expect(current.reason).toBe('verification_unresolved');
+  expect(current.session.status).toBe(S.VERIFICATION_REQUIRED);
+  expect(current.reason).toBe('verification_status_unavailable');
 });
 test('credential deletion failure is visible and cannot leave protected access', async () => {
   await signIn();
@@ -173,7 +173,7 @@ test.each([true, false])(
         )
           return require(id);
         if (id === 'react-native-screens') return { enableScreens() {} };
-        if (id === './src/navigation/AppNavigator') return { default: legacy };
+        if (id === './src/navigation/AppNavigator' || id === './src/app/OfficialApp') return { default: legacy };
         throw new Error('Forbidden release import: ' + id);
       },
     });

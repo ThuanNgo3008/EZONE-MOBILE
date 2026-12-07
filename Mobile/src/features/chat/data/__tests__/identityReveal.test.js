@@ -1,6 +1,7 @@
 import { integrationHarness, http, ticks } from './integrationFixtures';
 import { deferred } from './fixtures';
 import { revealAccess } from '../../integration/revealAccess';
+import { disclosedIdentity, roomPartnerIdentity } from '../../components/presentationAccess';
 const owners = [];
 const view = (overrides = {}) => ({
   roomId: 'room-a',
@@ -122,10 +123,10 @@ test('v3 submits explicit field names and exposes only the server-authorized par
   expect(access.identity).toEqual({ displayName: 'Partner Fixture', birthYear: 2002 });
   expect(access.disclosedFields).toEqual(['displayName', 'birthYear']);
 });
-test('v4 projects only room-authorized fields and refuses an external photo source', async () => {
+test('v5 shares the current avatar after mutual Reveal without making photo a consent field', async () => {
   const h = await setup();
   const profilePhoto = 'data:image/jpeg;base64,/9j/';
-  const policyVersion = 'registered-profile-visual-v4';
+  const policyVersion = 'registered-profile-visual-v5';
   const ownProfile = { displayName: 'Registered Fixture', cohort: 'K23', profilePhoto };
   let partnerPhoto = profilePhoto;
   const revealed = () => view({
@@ -137,18 +138,63 @@ test('v4 projects only room-authorized fields and refuses an external photo sour
     url.endsWith('/reveal') ? http(200, view({ policyVersion, ownProfile })) : undefined;
   await h.store.loadRoom('room-a');
   await h.store.loadReveal('room-a');
-  const fields = ['displayName', 'cohort', 'profilePhoto'];
+  const fields = ['displayName', 'cohort'];
   await h.store.changeReveal('room-a', 'consent', 'A'.repeat(64), 0, fields);
   const request = h.fetchImpl.mock.calls.find(([url]) => url.endsWith('/reveal/consent'))[1];
   expect(JSON.parse(request.body)).toMatchObject({ fields, policyVersion });
+  expect(JSON.parse(request.body).fields).not.toContain('profilePhoto');
   expect(h.store.getSnapshot().reveals['room-a'].value.partnerProfile).toEqual({
     displayName: 'Partner Fixture', cohort: 'K24', profilePhoto,
   });
-  partnerPhoto = 'https://example.invalid/external.jpg';
+  expect(h.store.getSnapshot().reveals['room-a'].value.ownProfile.profilePhoto).toBe(profilePhoto);
+  const revealedRoom = { roomId: 'room-a', status: 'Active', myRole: 'User1', partnerNickname: 'fox' };
+  const revealedAccess = revealAccess(revealedRoom, h.store.getSnapshot().reveals['room-a']);
+  expect(disclosedIdentity(revealedRoom, revealedAccess).profilePhoto).toBe(profilePhoto);
+  expect(roomPartnerIdentity(revealedRoom, revealedAccess)).toMatchObject({
+    revealed: true, photo: profilePhoto,
+  });
+  partnerPhoto = 'data:image/jpeg;base64,/9j/AAAA';
   h.server.override = url => url.endsWith('/reveal') ? http(200, revealed()) : undefined;
   await h.store.loadReveal('room-a');
   expect(h.store.getSnapshot().reveals['room-a'].value.partnerProfile).toEqual({
+    displayName: 'Partner Fixture', cohort: 'K24', profilePhoto: partnerPhoto,
+  });
+  partnerPhoto = null;
+  await h.store.loadReveal('room-a');
+  expect(h.store.getSnapshot().reveals['room-a'].value.partnerProfile).toEqual({
     displayName: 'Partner Fixture', cohort: 'K24',
+  });
+});
+
+test('older mutual Reveals receive current avatars while incomplete Reveal never exposes photos', async () => {
+  const h = await setup();
+  const photo = 'data:image/jpeg;base64,/9j/AAAA';
+  const policyVersion = 'registered-profile-name-v2';
+  h.server.override = url => url.endsWith('/reveal')
+    ? http(200, view({
+      policyVersion, status: 'Pending', ownConsented: true, partnerConsented: false,
+      disclosedFields: ['displayName', 'profilePhoto'],
+      partnerProfile: { displayName: 'Must stay hidden', profilePhoto: photo },
+    }))
+    : undefined;
+  await h.store.loadRoom('room-a');
+  await h.store.loadReveal('room-a');
+  expect(h.store.getSnapshot().reveals['room-a'].value.partnerProfile).toBeNull();
+
+  h.server.override = url => url.endsWith('/reveal')
+    ? http(200, view({
+      policyVersion, status: 'Revealed', ownConsented: true, partnerConsented: true,
+      disclosedFields: ['displayName', 'profilePhoto'],
+      ownProfile: { displayName: 'Registered Fixture', profilePhoto: photo },
+      partnerProfile: { displayName: 'Partner Fixture', profilePhoto: photo },
+    }))
+    : undefined;
+  await h.store.loadReveal('room-a');
+  expect(h.store.getSnapshot().reveals['room-a'].value.partnerProfile).toEqual({
+    displayName: 'Partner Fixture', profilePhoto: photo,
+  });
+  expect(h.store.getSnapshot().reveals['room-a'].value.ownProfile).toEqual({
+    displayName: 'Registered Fixture', profilePhoto: photo,
   });
 });
 test('late identity after logout/account switch is fenced and drafts clear only at account boundary', async () => {

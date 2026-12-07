@@ -23,15 +23,16 @@ namespace WebChatEIU.Services
         {
             while (!stoppingToken.IsCancellationRequested)
             {
+                var workFound = false;
                 try
                 {
                     var now = Timestamp.FromDateTime(DateTime.UtcNow);
 
-                    await ProcessExpiredReservationsAsync(now, stoppingToken);
+                    workFound |= await ProcessExpiredReservationsAsync(now, stoppingToken);
 
-                    await ProcessStaleWaitingAsync(stoppingToken);
+                    workFound |= await ProcessStaleWaitingAsync(stoppingToken);
 
-                    await ProcessPendingCleanupAsync(stoppingToken);
+                    workFound |= await ProcessPendingCleanupAsync(stoppingToken);
                 }
                 catch (OperationCanceledException)
                     when (stoppingToken.IsCancellationRequested)
@@ -48,7 +49,7 @@ namespace WebChatEIU.Services
                 try
                 {
                     await Task.Delay(
-                        TimeSpan.FromSeconds(10),
+                        FirestoreRoomExpirationSchedule.DelayAfterScan(workFound),
                         stoppingToken);
                 }
                 catch (OperationCanceledException)
@@ -59,7 +60,7 @@ namespace WebChatEIU.Services
         }
 
 
-        private async Task ProcessPendingCleanupAsync(
+        private async Task<bool> ProcessPendingCleanupAsync(
             CancellationToken cancellationToken)
         {
             var snapshot = await _firestoreDb
@@ -70,6 +71,7 @@ namespace WebChatEIU.Services
                 .GetSnapshotAsync(cancellationToken);
 
             using var scope = _scopeFactory.CreateScope();
+            var processed = 0;
 
             var cleanupService = scope.ServiceProvider
                 .GetRequiredService<FirebaseTemporaryMessageCleanupService>();
@@ -93,6 +95,7 @@ namespace WebChatEIU.Services
                             ["UpdatedAt"] = Timestamp.FromDateTime(
                                 DateTime.UtcNow)
                         });
+                    processed++;
 
                     _logger.LogInformation(
                         "Cleaned up room {RoomId}: {Count} messages.",
@@ -112,10 +115,11 @@ namespace WebChatEIU.Services
                         document.Id);
                 }
             }
+            return processed > 0;
         }
 
 
-        private async Task ProcessStaleWaitingAsync(
+        private async Task<bool> ProcessStaleWaitingAsync(
             CancellationToken cancellationToken)
         {
             var cutoff = Timestamp.FromDateTime(
@@ -132,6 +136,7 @@ namespace WebChatEIU.Services
 
             var queueService = scope.ServiceProvider
                 .GetRequiredService<FirebaseRandomMatchQueueService>();
+            var processed = 0;
 
             foreach (var document in snapshot.Documents)
             {
@@ -147,6 +152,7 @@ namespace WebChatEIU.Services
 
                     if (removed)
                     {
+                        processed++;
                         _logger.LogInformation(
                             "Removed inactive user {UserId} from Random Match Queue.",
                             document.Id);
@@ -160,11 +166,12 @@ namespace WebChatEIU.Services
                         document.Id);
                 }
             }
+            return processed > 0;
         }
 
 
 
-        private async Task ProcessExpiredReservationsAsync(
+        private async Task<bool> ProcessExpiredReservationsAsync(
             Timestamp now,
             CancellationToken cancellationToken)
         {
@@ -179,6 +186,7 @@ namespace WebChatEIU.Services
 
             var reservationService = scope.ServiceProvider
                 .GetRequiredService<FirebaseMatchReservationService>();
+            var processed = 0;
 
             foreach (var document in snapshot.Documents)
             {
@@ -194,6 +202,7 @@ namespace WebChatEIU.Services
 
                     if (expired)
                     {
+                        processed++;
                         _logger.LogInformation(
                             "Expired match reservation {ReservationId}.",
                             document.Id);
@@ -207,8 +216,20 @@ namespace WebChatEIU.Services
                         document.Id);
                 }
             }
+            return processed > 0;
         }
 
     }
 
+}
+
+public static class FirestoreRoomExpirationSchedule
+{
+    public static TimeSpan DelayAfterScan(bool workFound) =>
+        TimeSpan.FromSeconds(workFound ? 10 : 30);
+
+    // FirestoreReadGuard estimates at least one read for each successful empty
+    // collection query. This excludes documents processed by non-empty scans.
+    public static int EstimatedQueryReadsPerMinute(bool workFound) =>
+        3 * 60 / (int)DelayAfterScan(workFound).TotalSeconds;
 }

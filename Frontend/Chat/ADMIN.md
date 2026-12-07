@@ -1,6 +1,6 @@
 # EZone moderation workspace
 
-The Admin entry is `/admin.html` in the existing React/Vite web project. It is separate from both the legacy student web UI and the 26-screen mobile application. It uses the Firebase-authenticated moderation contracts, not the old localStorage/custom-JWT helper.
+The Admin entry is `/admin.html` in the React/Vite web workspace. The former student-facing web chat is retired; student product screens are in the React Native app. Admin uses Firebase-authenticated moderation contracts, not the old localStorage/custom-JWT helper.
 
 ## Run locally
 
@@ -11,10 +11,10 @@ The Admin entry is `/admin.html` in the existing React/Vite web project. It is s
    ```powershell
    Set-Location Frontend/Chat
    $env:VITE_ADMIN_LOCAL_DEMO='true'
-   node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 3000 --strictPort
+   npm run dev -- --strictPort
    ```
 
-4. Open `http://127.0.0.1:3000/admin.html`. **Prepare disposable local operator** creates a separate verified emulator identity with a server-managed reviewer role in the test host. It never elevates the mobile student. Then explicitly sign in. Credentials and bearer/refresh tokens stay in memory. Decline browser password saving.
+4. Open `http://localhost:3000/admin.html`. **Prepare disposable local operator** creates a separate verified emulator identity with a server-managed reviewer role in the test host. It never elevates a student account. Then explicitly sign in. Credentials and bearer/refresh tokens stay in memory. Decline browser password saving.
 5. Stop the demo with `pwsh -File Mobile/scripts/Start-LocalDemo.ps1 -Stop`, and stop the task-owned Vite terminal with Ctrl+C. Do not stop unrelated services. The demo has a bounded 30-minute lifetime, so a later session uses new disposable identities.
 
 The lockfile dependencies were restored with owner-approved `npm ci --ignore-scripts --no-audit --no-fund`. No dependency versions, package.json or package-lock.json were changed.

@@ -8,6 +8,7 @@ export default function BannedSupportPanel({
   onSignOut,
   onRefresh,
   onAppeals,
+  onSafetySupport,
 }) {
   const { t } = useTranslation();
   const [reason, setReason] = useState('');
@@ -81,6 +82,9 @@ export default function BannedSupportPanel({
           />
         </>
       )}
+      {onSafetySupport ? (
+        <AppButton title={t('support.title')} variant="text" onPress={onSafetySupport} />
+      ) : null}
       <AppButton
         title={t('enforcement.refresh')}
         variant="outlined"

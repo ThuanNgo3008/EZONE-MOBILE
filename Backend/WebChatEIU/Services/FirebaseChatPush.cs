@@ -48,6 +48,86 @@ public sealed class FirebaseChatPush(FirestoreDb database, IConfiguration config
         ["messageId"] = chat.MessageId
     };
 
+    internal static IReadOnlyDictionary<string, string> CallInvitationData(
+        string callId, string binding, string language, DateTime expiresAt) => new Dictionary<string, string>
+    {
+        ["type"] = "call",
+        ["event"] = "invite",
+        ["callId"] = callId,
+        ["binding"] = binding,
+        ["language"] = language,
+        ["expiresAt"] = new DateTimeOffset(expiresAt.ToUniversalTime()).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)
+    };
+
+    internal static IReadOnlyDictionary<string, string> CallCancellationData(string callId, string binding) => new Dictionary<string, string>
+    {
+        ["type"] = "call",
+        ["event"] = "cancel",
+        ["callId"] = callId,
+        ["binding"] = binding
+    };
+
+    public async Task<bool> NotifyCallInvitationAsync(string recipientUid, string callId,
+        DateTime expiresAt, CancellationToken stop)
+    {
+        if (!Enabled || expiresAt <= DateTime.UtcNow) return false;
+        var devices = await ActiveInstallationsAsync(recipientUid, stop);
+        if (devices.Length == 0) return false;
+        var recipient = await database.Collection("users").Document(recipientUid).GetSnapshotAsync(stop);
+        if (!recipient.Exists || !recipient.TryGetValue<bool>("IsActive", out var active) || !active ||
+            (recipient.TryGetValue<bool>("IsBanned", out var banned) && banned) ||
+            (recipient.TryGetValue<bool>("IsDeleted", out var deleted) && deleted)) return false;
+        var account = await auth.GetUserAsync(recipientUid, stop);
+        if (!FirebaseMatchEligibilityService.HasEligibleAuthAccount(account) || demo?.Allows(account.Email) == false) return false;
+        var ttl = TimeSpan.FromSeconds(Math.Clamp((int)Math.Ceiling((expiresAt - DateTime.UtcNow).TotalSeconds), 1, 30));
+#pragma warning disable CS0618 // FirebaseMessaging.getToken() supplies the Android registration token.
+        var messages = devices.Select(device => new Message
+        {
+            Token = device.GetValue<string>("Token"),
+            Data = CallInvitationData(callId, device.GetValue<string>("Binding"), device.GetValue<string>("Language"), expiresAt),
+            Android = new AndroidConfig { Priority = Priority.High, TimeToLive = ttl }
+        });
+        var batch = await FirebaseMessaging.DefaultInstance.SendEachAsync(messages, stop);
+        await RemoveUnregisteredAsync(devices, batch.Responses, stop);
+        return batch.SuccessCount > 0;
+    }
+
+    public async Task NotifyCallCancellationAsync(string recipientUid, string callId, CancellationToken stop)
+    {
+        if (!Enabled) return;
+        var devices = await ActiveInstallationsAsync(recipientUid, stop);
+        if (devices.Length == 0) return;
+        var messages = devices.Select(device => new Message
+        {
+            Token = device.GetValue<string>("Token"),
+            Data = CallCancellationData(callId, device.GetValue<string>("Binding")),
+            Android = new AndroidConfig { Priority = Priority.High, TimeToLive = TimeSpan.FromSeconds(30) }
+        });
+#pragma warning restore CS0618
+        var batch = await FirebaseMessaging.DefaultInstance.SendEachAsync(messages, stop);
+        await RemoveUnregisteredAsync(devices, batch.Responses, stop);
+    }
+
+    private async Task<DocumentSnapshot[]> ActiveInstallationsAsync(string recipientUid, CancellationToken stop)
+    {
+        var now = Timestamp.GetCurrentTimestamp();
+        var query = Installations.WhereEqualTo("UserId", recipientUid);
+        if (demo?.Enabled != true) query = query.WhereGreaterThan("ExpiresAt", now);
+        var snapshot = await query.Limit(20).GetSnapshotAsync(stop);
+        return snapshot.Documents.Where(device =>
+            device.TryGetValue<Timestamp>("ExpiresAt", out var expires) && expires.CompareTo(now) > 0).ToArray();
+    }
+
+    private static async Task RemoveUnregisteredAsync(IReadOnlyList<DocumentSnapshot> devices,
+        IReadOnlyList<SendResponse> responses, CancellationToken stop)
+    {
+        for (var i = 0; i < devices.Count; i++)
+        {
+            if (responses[i].Exception?.MessagingErrorCode != MessagingErrorCode.Unregistered) continue;
+            await devices[i].Reference.DeleteAsync(Precondition.LastUpdated(devices[i].UpdateTime!.Value), stop);
+        }
+    }
+
     public async Task NotifyAsync(string recipientUid, FirebaseChatMessageEvent chat, CancellationToken stop)
     {
         if (!Enabled) return;

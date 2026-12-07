@@ -32,6 +32,7 @@ internal sealed class FirestoreReadGuard : Interceptor
     private int minuteReads;
     private long totalReads;
     private int minuteCalls;
+    private readonly Dictionary<(string Operation, string Rpc), ReadAggregate> minuteOperations = [];
     private DateTimeOffset budgetWindow;
     private long budgetReads;
     private bool budgetLimitLogged;
@@ -39,16 +40,28 @@ internal sealed class FirestoreReadGuard : Interceptor
     private bool checkpointUnavailable;
     private const int WarningPerMinute = 200;
     private const int DemoPerMinute = 600;
-    private const int DemoPerLocalWindow = 12000;
+    private readonly int demoPerLocalWindow;
     private const int CooldownSeconds = 120;
 
+    private sealed class ReadAggregate
+    {
+        public long RpcCount;
+        public long EstimatedReads;
+        public long Documents;
+        public long Errors;
+        public double TotalLatencyMs;
+        public double MaxLatencyMs;
+        public readonly Dictionary<StatusCode, long> ErrorCodes = [];
+    }
+
     internal FirestoreReadGuard(ILogger<FirestoreReadGuard> logger, TimeProvider clock, bool demo,
-        FirestoreDemoBudgetFile? budgetFile = null)
+        FirestoreDemoBudgetFile? budgetFile = null, int demoPerLocalWindow = 12000)
     {
         this.logger = logger;
         this.clock = clock;
         this.demo = demo;
         this.budgetFile = budgetFile;
+        this.demoPerLocalWindow = Math.Clamp(demoPerLocalWindow, 1000, 24000);
         if (budgetFile?.Load() is not { } saved) return;
 
         budgetWindow = saved.WindowStarted;
@@ -62,7 +75,7 @@ internal sealed class FirestoreReadGuard : Interceptor
         RollWindows(now);
         // The last process exited before observing a result. Reserve one
         // minute of the local budget and let in-flight work settle.
-        budgetReads = Math.Min(DemoPerLocalWindow, budgetReads) + DemoPerMinute;
+        budgetReads = Math.Min(demoPerLocalWindow, budgetReads) + DemoPerMinute;
         minuteReads = Math.Max(DemoPerMinute, minuteReads);
         if (resumeAt < now.AddSeconds(CooldownSeconds)) resumeAt = now.AddSeconds(CooldownSeconds);
         logger.LogWarning("Firestore demo recovered an unfinished RPC checkpoint; charged a local safety reserve");
@@ -85,7 +98,7 @@ internal sealed class FirestoreReadGuard : Interceptor
     {
         var read = rpc is "GetDocument" or "ListDocuments" or "BatchGetDocuments" or
             "RunQuery" or "RunAggregationQuery";
-        var attempt = new Attempt(rpc, Operation.Value ?? "background", read, clock.GetTimestamp());
+        var attempt = new Attempt(rpc, SafeOperationLabel(Operation.Value ?? "background"), read, clock.GetTimestamp());
         if (rpc == "Rollback") return attempt;
         lock (gate)
         {
@@ -94,7 +107,7 @@ internal sealed class FirestoreReadGuard : Interceptor
             if (checkpointUnavailable) throw new FirestoreQuotaException(CooldownSeconds);
             if (resumeAt > now || probing)
                 throw new FirestoreQuotaException(Math.Max(1, (int)Math.Ceiling((resumeAt - now).TotalSeconds)));
-            if (demo && read && budgetReads >= DemoPerLocalWindow)
+            if (demo && read && budgetReads >= demoPerLocalWindow)
             {
                 if (!budgetLimitLogged)
                 {
@@ -133,9 +146,26 @@ internal sealed class FirestoreReadGuard : Interceptor
             budgetLimitLogged = false;
         }
         if (now < minute.AddMinutes(1)) return;
+        FlushOperationStats(minute);
         minute = now;
         minuteReads = 0;
         minuteCalls = 0;
+    }
+
+    // Aggregate only code-owned operation labels and Firestore method names.
+    // No request, document path, account identifier, payload, or error text is retained.
+    private void FlushOperationStats(DateTimeOffset windowStarted)
+    {
+        foreach (var (key, value) in minuteOperations)
+        {
+            logger.LogInformation(
+                "Firestore operation summary {WindowStarted:O} {Operation} {Rpc} RPCs {RpcCount}, estimated reads {EstimatedReads}, documents {Documents}, errors {Errors} ({ErrorCodes}), average latency {AverageLatencyMs:F1} ms, maximum latency {MaxLatencyMs:F1} ms",
+                windowStarted, key.Operation, key.Rpc, value.RpcCount, value.EstimatedReads, value.Documents,
+                value.Errors, string.Join(",", value.ErrorCodes.Select(pair => $"{pair.Key}:{pair.Value}")),
+                value.RpcCount == 0 ? 0 : value.TotalLatencyMs / value.RpcCount,
+                value.MaxLatencyMs);
+        }
+        minuteOperations.Clear();
     }
 
     private bool SaveCheckpoint()
@@ -164,6 +194,7 @@ internal sealed class FirestoreReadGuard : Interceptor
         bool warning;
         int reads, calls;
         long total;
+        var elapsedMs = clock.GetElapsedTime(attempt.Started).TotalMilliseconds;
         lock (gate)
         {
             var now = clock.GetUtcNow();
@@ -183,6 +214,28 @@ internal sealed class FirestoreReadGuard : Interceptor
                 (attempt.Checkpointed && pendingRpcs == 0))
                 SaveCheckpoint();
             if (attempt.Read) minuteCalls++;
+            if (attempt.Read)
+            {
+                var operation = SafeOperationLabel(attempt.Operation);
+                var key = (operation, attempt.Rpc);
+                if (!minuteOperations.TryGetValue(key, out var aggregate))
+                {
+                    // Bound cardinality in case a future caller supplies an unexpected label.
+                    if (minuteOperations.Count >= 128) key = ("other", attempt.Rpc);
+                    if (!minuteOperations.TryGetValue(key, out aggregate))
+                        minuteOperations[key] = aggregate = new ReadAggregate();
+                }
+                aggregate.RpcCount++;
+                aggregate.EstimatedReads += estimate;
+                aggregate.Documents += attempt.Documents;
+                if (code != StatusCode.OK)
+                {
+                    aggregate.Errors++;
+                    aggregate.ErrorCodes[code] = aggregate.ErrorCodes.GetValueOrDefault(code) + 1;
+                }
+                aggregate.TotalLatencyMs += elapsedMs;
+                aggregate.MaxLatencyMs = Math.Max(aggregate.MaxLatencyMs, elapsedMs);
+            }
             reads = minuteReads;
             calls = minuteCalls;
             total = totalReads;
@@ -196,6 +249,17 @@ internal sealed class FirestoreReadGuard : Interceptor
             logger.LogWarning("Firestore read rate high: {EstimatedReads} estimated document reads in the current minute", reads);
         if (code == StatusCode.ResourceExhausted)
             logger.LogWarning("Firestore RESOURCE_EXHAUSTED; pausing new RPCs for {Seconds} seconds", CooldownSeconds);
+    }
+
+    private static string SafeOperationLabel(string operation)
+    {
+        // Operation names are source-defined route templates / hub methods. Keep
+        // a defensive allowlist so identifiers or free-form text cannot enter summaries.
+        if (string.IsNullOrWhiteSpace(operation) || operation.Length > 96 ||
+            operation.Any(character => !char.IsAsciiLetterOrDigit(character) &&
+                character is not (' ' or '/' or '-' or '_' or '.' or '{' or '}' or '(' or ')')))
+            return "other";
+        return operation;
     }
 
     private Exception Fail(Attempt attempt, Exception error)

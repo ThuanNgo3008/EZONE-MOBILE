@@ -41,6 +41,9 @@ public class FirebaseChatHub(
     public Task<CallSignal> StartCall(string roomId, string kind) =>
         calling.StartAsync(Context.ConnectionId, roomId, kind, Context.ConnectionAborted);
 
+    public Task<CallSignal> ResumeCall(string callId) =>
+        calling.ResumeAsync(Context.ConnectionId, callId, Context.ConnectionAborted);
+
     public Task UpdateCall(string callId, string action, string? payload) =>
         calling.UpdateAsync(Context.ConnectionId, callId, action, payload, Context.ConnectionAborted);
 

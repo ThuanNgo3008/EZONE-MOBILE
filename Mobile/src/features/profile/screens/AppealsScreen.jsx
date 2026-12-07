@@ -26,6 +26,7 @@ export default function AppealsScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [history, setHistory] = useState([]);
   const [historyError, setHistoryError] = useState(false);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const mounted = useRef(true),
     submitLock = useRef(false),
     refresh = useRef(onRefresh),
@@ -41,7 +42,10 @@ export default function AppealsScreen({
     setHistoryError(false);
     try {
       const items = await historyLoader.current({ signal: request.signal });
-      if (!request.signal.aborted) setHistory(items);
+      if (!request.signal.aborted) {
+        setHistory(items);
+        setHistoryLoaded(true);
+      }
     } catch {
       if (!request.signal.aborted) setHistoryError(true);
     }
@@ -61,18 +65,12 @@ export default function AppealsScreen({
   }, []);
   const currentStatus = status || receiptStatus;
   const knownStatus = ['Pending', 'Approved', 'Denied'].includes(currentStatus);
-  const kind = accountBanned
-    ? 'account'
-    : enforcement?.chatRestricted
-      ? 'restricted'
-      : enforcement?.caseStatus === 'PendingReview'
-        ? 'review'
-        : enforcement?.confirmedCount > 0
-          ? 'warning'
-          : 'none';
+  const hasAppealableAction = accountBanned || enforcement?.chatRestricted ||
+    enforcement?.confirmedCount > 0 || enforcement?.caseStatus === 'Confirmed';
   const submit = async () => {
     if (
       !onSubmit ||
+      !hasAppealableAction ||
       !text.trim() ||
       busy ||
       submitLock.current ||
@@ -116,13 +114,6 @@ export default function AppealsScreen({
       if (mounted.current) setRefreshing(false);
     }
   };
-  const time =
-    enforcement?.restrictedUntil &&
-      Number.isFinite(Date.parse(enforcement.restrictedUntil))
-      ? new Date(enforcement.restrictedUntil).toLocaleString(
-        language === 'vi' ? 'vi-VN' : 'en-US',
-      )
-      : null;
   return (
     <PresentationScreen
       title={t('support.appeals')}
@@ -131,42 +122,20 @@ export default function AppealsScreen({
       onBack={onBack}
       keyboard
     >
-      <View style={styles.summary}>
-        <AppText variant="titleSmall" accessibilityRole="header">
-          {t('appeals.' + kind)}
+      {knownStatus ? (
+        <AppText accessibilityLiveRegion="polite" color={colors.primary}>
+          {t('enforcement.appeal.' + currentStatus)}
         </AppText>
-        <AppText variant="bodyMedium">
-          {!accountBanned && !enforcement?.loaded
-            ? t('chat.loading')
-            : t('appeals.' + kind + 'Body')}
+      ) : submitted ? (
+        <AppText accessibilityLiveRegion="polite">
+          {t('appeals.received')}
         </AppText>
-        {kind !== 'none' && enforcement?.policyCategory ? (
-          <AppText variant="bodyMedium">
-            {t('enforcement.reason', {
-              category: t('enforcement.category.' + enforcement.policyCategory),
-            })}
-          </AppText>
-        ) : null}
-        {time ? (
-          <AppText variant="bodyMedium">
-            {t('enforcement.until', { time })}
-          </AppText>
-        ) : null}
-        {knownStatus ? (
-          <AppText accessibilityLiveRegion="polite" color={colors.primary}>
-            {t('enforcement.appeal.' + currentStatus)}
-          </AppText>
-        ) : submitted ? (
-          <AppText accessibilityLiveRegion="polite">
-            {t('appeals.received')}
-          </AppText>
-        ) : null}
-      </View>
+      ) : null}
       <Feedback
         error={failed || error ? t('appeals.error') : null}
         pending={loading ? t('chat.loading') : null}
       />
-      {!knownStatus && !submitted && onSubmit ? (
+      {!knownStatus && !submitted && onSubmit && hasAppealableAction ? (
         <>
           <AppTextInput
             label={t('settings.appealDescription')}
@@ -188,10 +157,13 @@ export default function AppealsScreen({
           />
         </>
       ) : null}
-      {loadAppeals && (historyError || history.length > 0) ? (
+      {loadAppeals ? (
         <View style={styles.history}>
           <AppText variant="titleSmall" accessibilityRole="header">{t('support.appealHistory')}</AppText>
           <Feedback error={historyError ? t('appeals.error') : null} />
+          {historyLoaded && !historyError && history.length === 0 ? (
+            <AppText color={colors.textSecondary}>{t('support.emptyAppeals')}</AppText>
+          ) : null}
           {history.map(item => (
             <View style={styles.historyRow} key={item.kind + ':' + item.reference}>
               <AppText variant="bodyMedium">{t('support.appealKind.' + item.kind)}</AppText>
@@ -214,12 +186,6 @@ export default function AppealsScreen({
   );
 }
 const styles = StyleSheet.create({
-  summary: {
-    backgroundColor: colors.surface,
-    paddingVertical: 12,
-    paddingHorizontal: 0,
-    gap: 10,
-  },
   input: { minHeight: 112, textAlignVertical: 'top' },
   history: { gap: 12 },
   historyRow: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider, paddingBottom: 10, gap: 4 },

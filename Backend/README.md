@@ -1,14 +1,15 @@
 # EZone 2.0 backend
 
 ASP.NET Core 8 Web API using Firebase Authentication, Google Cloud Firestore,
-SignalR, MailKit, and Swagger. Firebase ID tokens are validated by the `Firebase`
+SignalR, and Swagger. Firebase ID tokens are validated by the `Firebase`
 JWT bearer scheme and `FirebaseUser` authorization policy.
 
 ## Configuration
 
 Use `WebChatEIU/appsettings.example.json` as the non-secret configuration template.
-Provide `Gmail:Email` and `Gmail:AppPassword` through local configuration,
-user-secrets, or environment variables (`Gmail__Email`, `Gmail__AppPassword`).
+Email verification messages are requested from Firebase Authentication by the
+client; the backend synchronizes verified status before granting eligibility.
+There is no Gmail SMTP/App Password configuration in the current Backend source.
 Firebase Admin and Firestore use Application Default Credentials. The current
 project ID is `ezone-afa80` in Program.cs. Never commit service-account credentials.
 Local configuration and existing uploaded avatars are preserved.
@@ -25,6 +26,48 @@ These local tests do not start the application or worker. Starting the API also
 starts its Firestore worker; use an explicitly isolated environment for runtime
 verification. No Firebase end-to-end verification is implied by the local tests.
 Swagger is enabled in Development and Docker environments.
+
+## Launch profiles and Admin workspace
+
+Run commands from `Backend/WebChatEIU`:
+
+| Profile | Purpose | Command |
+| --- | --- | --- |
+| `https` (default) | Standard Development API for the Admin workspace. Binds only `https://localhost:7281`; Cloud Demo is explicitly off and Firebase emulator host variables are cleared for this process. | `dotnet run` or `dotnet run --launch-profile https` |
+| `http` | Legacy/plain-HTTP development endpoint on port 5044. Use only for workflows that explicitly require it; it is not the Admin API target. | `dotnet run --launch-profile http` |
+| `IIS Express` | Visual Studio IIS Express development hosting. | In Visual Studio, select **IIS Express** and press F5; it is not a `dotnet run` project profile. |
+| `Container (Dockerfile)` | Visual Studio Container Tools profile, using the configured container ports. | In Visual Studio, select **Container (Dockerfile)** and start/debug the container. |
+
+The Local Demo and Real Firebase Demo are separate, script-managed environments,
+not `dotnet run` profiles. Their launchers and ports are intentionally unchanged:
+
+```powershell
+# Isolated Local Demo (requires its approved emulator/test setup)
+pwsh -NoProfile -File Mobile/scripts/Start-LocalDemo.ps1 -Bundled -Serial emulator-5554
+
+# Real Firebase Cloud Demo (requires the existing authorized local service-account setup)
+pwsh -NoProfile -File Mobile/scripts/Start-RealFirebaseDemo.ps1 -SingleAvd -Serial emulator-5554
+```
+
+For the real Admin workspace, start the default HTTPS profile in Terminal 1.
+Trust the local ASP.NET development certificate on this computer if needed:
+`dotnet dev-certs https --trust`. In Terminal 2, set the existing Firebase Web
+API key locally (do not commit it), then start Vite with the Cloud backend origin:
+
+```powershell
+Set-Location Frontend/Chat
+$env:VITE_ADMIN_LOCAL_DEMO = "false"
+$env:VITE_ADMIN_BACKEND_URL = "https://localhost:7281"
+$env:VITE_ADMIN_FIREBASE_API_KEY = "<Firebase Web API key for ezone-afa80>"
+npm run dev -- --host localhost --port 3000 --strictPort
+```
+
+Open `http://localhost:3000/admin.html`. The Admin client sends its moderation
+requests to `https://localhost:7281/api/firebase-admin/moderation/...`; Firebase
+sign-in uses the configured Cloud Firebase Web API key. The backend still
+requires a legitimately provisioned, verified moderator whose server-managed
+`administrators/{uid}` role grants access. A student account is not elevated.
+These instructions do not start services or imply a live Cloud verification.
 
 ## API surface
 

@@ -1,3 +1,4 @@
+/* global globalThis */
 import { ChatDataError, validRoomId } from './chatApi';
 
 const empty = () => ({
@@ -21,6 +22,22 @@ const merge = (before, after, key) => {
       values.set(item[key], item);
   }
   return [...values.values()];
+};
+let messageIdSequence = 0;
+const createMessageId = () => {
+  const bytes = new Uint8Array(16);
+  try {
+    const random = globalThis.crypto?.getRandomValues;
+    if (typeof random === 'function') random.call(globalThis.crypto, bytes);
+    else throw new Error('random source unavailable');
+  } catch {
+    for (let i = 0; i < bytes.length; i += 1)
+      bytes[i] = Math.floor(Math.random() * 256);
+    const sequence = (++messageIdSequence).toString(16).padStart(8, '0').slice(-8);
+    for (let i = 0; i < sequence.length; i += 1)
+      bytes[i] = (parseInt(sequence[i], 16) + bytes[i]) % 256;
+  }
+  return Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
 };
 let mutationSequence = 0;
 const freeze = value => {
@@ -49,6 +66,7 @@ export function createChatStore({
   enableSharing = false,
   onAccountBanned = () => { },
   onRoomClosed = () => { },
+  createClientMessageId = createMessageId,
 }) {
   let alive = true;
   let accountKey = null;
@@ -57,6 +75,7 @@ export function createChatStore({
   let list = empty();
   let rooms = new Map();
   let transcripts = new Map();
+  let latestPageMessageIds = new Map();
   let labels = new Map();
   let roomVersions = new Map();
   let sends = new Map();
@@ -72,6 +91,15 @@ export function createChatStore({
   let moderationBackoff = 0;
   const observeRoom = value =>
     closedRooms.has(value.roomId) ? { ...value, status: 'Closed' } : value;
+  const applyReadReceipt = (roomId, messageId) => {
+    acknowledgedReads.set(roomId, messageId);
+    // The backend response is authoritative for this observed message. Keep the
+    // in-memory inbox projection in sync so its badge does not wait for another
+    // list request (or remain stale if that request is unavailable).
+    list.items = list.items.map(room =>
+      room.roomId === roomId ? { ...room, unreadCount: 0 } : room,
+    );
+  };
   const flights = new Map();
   const listeners = new Set();
   const publish = () =>
@@ -101,6 +129,7 @@ export function createChatStore({
     list = empty();
     rooms = new Map();
     transcripts = new Map();
+    latestPageMessageIds = new Map();
     labels = new Map();
     roomVersions = new Map();
     sends = new Map();
@@ -238,7 +267,7 @@ export function createChatStore({
       for (const key of [...flights.keys()])
         if (key.startsWith('transfer:' + roomId + ':')) cancel(key);
     },
-    refreshMessage(roomId, messageId) {
+    refreshMessage(roomId, messageId, { appendIfMissing = false } = {}) {
       if (!validRoomId(roomId) || !validRoomId(messageId))
         return Promise.reject(new ChatDataError('invalid_request'));
       const resource = {};
@@ -264,8 +293,16 @@ export function createChatStore({
             return;
           }
           // Notifications never append unseen history or create a room authority.
-          if (transcript?.items.some(x => x.messageId === messageId))
+          const alreadyLoaded = transcript?.items.some(x => x.messageId === messageId);
+          if (alreadyLoaded)
             transcript.items = merge(transcript.items, [message], 'messageId');
+          else if (appendIfMissing && transcript?.loaded) {
+            // A room-scoped sharing event may announce a newly committed media
+            // or location row. Fetch the authoritative message first; never
+            // trust the event payload as message content or room authority.
+            transcript.items = merge(transcript.items, [message], 'messageId')
+              .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+          }
           if (transcript?.items.some(x => x.messageId === messageId))
             confirmations.set(
               roomId,
@@ -277,8 +314,12 @@ export function createChatStore({
     },
     async refreshLoadedMessages(roomId) {
       const selectedGeneration = generation;
-      const ids = (transcripts.get(roomId)?.items || []).map(x => x.messageId);
-      // Bound concurrent reads; only explicitly loaded history is refreshed, never an unrestricted query.
+      const latestPage = latestPageMessageIds.get(roomId) || new Set();
+      const ids = (transcripts.get(roomId)?.items || [])
+        .map(x => x.messageId)
+        .filter(id => !latestPage.has(id));
+      // The latest authorized page was just reconciled, so only older explicitly
+      // loaded messages need individual refresh for missed edit/recall events.
       for (
         let i = 0;
         i < ids.length && selectedGeneration === generation;
@@ -378,6 +419,27 @@ export function createChatStore({
         publish();
         throw error;
       });
+    },
+    async refreshRevealedProfiles() {
+      if (!alive || !accountKey)
+        return { accepted: false, refreshed: 0 };
+      const owner = generation;
+      const ids = list.items
+        .filter(room => room.status === 'Active' && room.revealAvailable === true)
+        .filter(room => reveals.get(room.roomId)?.value?.status === 'Revealed')
+        .map(room => room.roomId);
+      let refreshed = 0;
+      for (const roomId of ids) {
+        if (!alive || generation !== owner || !accountKey)
+          return { accepted: false, refreshed };
+        try {
+          const result = await methods.loadReveal(roomId);
+          if (result.accepted) refreshed += 1;
+        } catch {
+          // Keep this sequential and continue; each room tracks its own error.
+        }
+      }
+      return { accepted: alive && generation === owner, refreshed };
     },
     changeReveal(roomId, action, nameVersion, expectedEpoch, fields) {
       if (!['consent', 'cancel'].includes(action) || !accountKey)
@@ -587,11 +649,26 @@ export function createChatStore({
         return Promise.resolve({ accepted: false, outcome: 'not_submitted' });
       const key = `send:${roomId}`;
       if (flights.has(key)) return flights.get(key).promise;
-      // No correlation key exists: history cannot prove which ambiguous write won.
-      // Keep the room locked against resubmission for this account lifetime.
-      if (sends.get(roomId)?.outcome === 'uncertain')
+      const canonicalContent = typeof content === 'string' ? content.trim() : '';
+      const existing = sends.get(roomId);
+      const retry = existing?.outcome === 'uncertain' &&
+        existing.retryAuthorized === true && existing.content === canonicalContent;
+      if (existing?.outcome === 'uncertain' && !retry)
         return Promise.resolve({ accepted: false, outcome: 'uncertain' });
-      const resource = { loading: false, error: null, outcome: 'sending' };
+      const generated = createClientMessageId();
+      const idempotencyKey = /^[a-f0-9]{32}$/.test(generated) ? generated : createMessageId();
+      const resource = retry ? existing : {
+        loading: false,
+        reconciling: false,
+        error: null,
+        outcome: 'sending',
+        content: canonicalContent,
+        idempotencyKey,
+      };
+      resource.retryAuthorized = false;
+      resource.reconciling = false;
+      resource.error = null;
+      resource.outcome = 'sending';
       sends.set(roomId, resource);
       const owner = generation;
       const operation = execute(
@@ -599,21 +676,28 @@ export function createChatStore({
         resource,
         async signal => {
           try {
-            return await api.sendMessage(roomId, content, { signal });
+            return await api.sendMessage(roomId, canonicalContent, {
+              signal,
+              idempotencyKey: resource.idempotencyKey,
+            });
           } catch (error) {
             if (generation === owner && sends.get(roomId) === resource) {
               if (error.caseId) resource.caseId = error.caseId;
               resource.outcome =
                 resource.outcome === 'uncertain' ||
-                  error.code === 'send_uncertain'
+                  error.code === 'send_uncertain' ||
+                  error.code === 'send_reconciliation_conflict'
                   ? 'uncertain'
                   : error.sendOutcome || 'not_submitted';
+              resource.error = resource.outcome === 'uncertain'
+                ? error.code || 'send_uncertain' : error.code || null;
             }
             throw error;
           }
         },
         message => {
           resource.outcome = 'confirmed';
+          resource.error = null;
           resource.messageId = message.messageId;
           confirmations.set(
             roomId,
@@ -642,6 +726,83 @@ export function createChatStore({
         );
       if (flights.has(key)) flights.get(key).promise = receipt;
       return receipt;
+    },
+    reconcileSend(roomId) {
+      if (!alive || !accountKey || !validRoomId(roomId))
+        return Promise.resolve({ accepted: false, outcome: 'not_submitted' });
+      const pending = sends.get(roomId);
+      if (pending?.outcome !== 'uncertain' || !pending.idempotencyKey || !pending.content)
+        return Promise.resolve({ accepted: false, outcome: pending?.outcome || 'not_submitted' });
+      const key = `send-reconcile:${roomId}`;
+      if (flights.has(key)) return flights.get(key).promise;
+      const recovery = { loading: false, error: null };
+      pending.reconciling = true;
+      publish();
+      const owner = generation;
+      const checked = execute(
+        key,
+        recovery,
+        async signal => {
+          let message;
+          try {
+            message = await api.getMessage(roomId, pending.idempotencyKey, { signal });
+          } catch (error) {
+            if (error.code !== 'not_found') throw error;
+            const selected = observeRoom(await api.getRoom(roomId, { signal }));
+            if (selected.status !== 'Active') throw new ChatDataError('not_active');
+            return { message: null, missing: true, room: selected };
+          }
+          let selected = rooms.get(roomId)?.room;
+          if (!selected) selected = observeRoom(await api.getRoom(roomId, { signal }));
+          return { message, missing: false, room: selected };
+        },
+        result => {
+          if (sends.get(roomId) !== pending) throw new ChatDataError('aborted');
+          if (result.room) {
+            const resource = roomResource(roomId);
+            resource.room = result.room;
+            resource.loading = false;
+            resource.error = null;
+          }
+          if (result.missing) return;
+          const selected = result.room || rooms.get(roomId)?.room;
+          if (!selected || result.message.messageId !== pending.idempotencyKey ||
+              result.message.senderRole !== selected.myRole || !result.message.createdAt)
+            throw new ChatDataError('send_reconciliation_conflict');
+          pending.outcome = 'confirmed';
+          pending.error = null;
+          pending.messageId = result.message.messageId;
+          pending.retryAuthorized = false;
+          confirmations.set(roomId, merge(confirmations.get(roomId) || [], [result.message], 'messageId'));
+          if (!transcripts.has(roomId)) transcripts.set(roomId, empty());
+          const transcript = transcripts.get(roomId);
+          transcript.items = merge(transcript.items, [result.message], 'messageId')
+            .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+        },
+        { roomId, returnValue: true },
+      );
+      return checked.then(async receipt => {
+        if (!receipt.accepted || owner !== generation || sends.get(roomId) !== pending)
+          return { accepted: false, outcome: pending.outcome };
+        let result;
+        if (!receipt.value.missing) result = { accepted: true, outcome: 'confirmed' };
+        else {
+          pending.retryAuthorized = true;
+          result = await methods.sendMessage(roomId, pending.content);
+        }
+        return result.accepted && result.outcome === 'confirmed'
+          ? { ...result, clearDraft: drafts.get(roomId)?.trim() === pending.content }
+          : result;
+      }).catch(error => {
+        if (owner === generation && sends.get(roomId) === pending)
+          pending.error = error?.code || recovery.error || 'send_uncertain';
+        return { accepted: false, outcome: pending.outcome || 'uncertain' };
+      }).finally(() => {
+        if (owner === generation && sends.get(roomId) === pending) {
+          pending.reconciling = false;
+          publish();
+        }
+      });
     },
     setSession(session) {
       if (!alive) return;
@@ -698,7 +859,7 @@ export function createChatStore({
         signal =>
           api.markRead(roomId, observedLastMessageId, { signal }),
         marked => {
-          if (marked) acknowledgedReads.set(roomId, observedLastMessageId);
+          if (marked) applyReadReceipt(roomId, observedLastMessageId);
         },
         { roomId, returnValue: true },
       );
@@ -940,6 +1101,11 @@ export function createChatStore({
           });
           if (older || !resource.loaded)
             resource.nextCursor = page.nextCursor;
+          if (!older)
+            latestPageMessageIds.set(
+              roomId,
+              new Set(page.messages.map(message => message.messageId)),
+            );
           resource.loaded = true;
         },
         { roomId, mode, replace: !!supersedes, errorField: older ? 'olderError' : 'error' },
@@ -969,7 +1135,14 @@ export function createChatStore({
           ]),
         ),
         privateLabelsByRoomId: Object.fromEntries(labels),
-        sends: Object.fromEntries(sends),
+        sends: Object.fromEntries([...sends].map(([id, value]) => [id, {
+          loading: value.loading,
+          reconciling: value.reconciling === true,
+          error: value.error,
+          caseId: value.caseId,
+          outcome: value.outcome,
+          messageId: value.messageId,
+        }])),
         mutations: Object.fromEntries(mutations),
         moderation,
         availability: Object.fromEntries(availability),
@@ -1000,6 +1173,7 @@ export function createChatStore({
   }
   if (enableReveal !== true) {
     delete methods.loadReveal;
+    delete methods.refreshRevealedProfiles;
     delete methods.changeReveal;
   }
   if (enableSending !== true) delete methods.sendMessage;

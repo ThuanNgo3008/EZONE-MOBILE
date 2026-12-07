@@ -355,7 +355,9 @@ function RevealRoom({
               scoped ? room.myNickname : undefined,
               scoped ? room.partnerNickname : undefined,
             ].map((identifier, index) => {
-              const details = detailsPolicy ? (index ? identity : access?.ownProfile) : undefined;
+              const details = authorized
+                ? (index ? identity : access?.ownProfile)
+                : detailsPolicy ? (index ? identity : access?.ownProfile) : undefined;
               const alias = authorized
                 ? index
                   ? identity.displayName

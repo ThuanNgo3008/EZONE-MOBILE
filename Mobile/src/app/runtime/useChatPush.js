@@ -37,6 +37,21 @@ export async function openVerifiedPushRoom({ chatPush, integration, scope, nav, 
   return true;
 }
 
+export async function openVerifiedIncomingCall({ chatPush, integration, scope, signal }) {
+  const current = () => {
+    const state = integration.session.getSnapshot();
+    return !signal.aborted && state.status === 'authenticated' && state.accountKey === scope;
+  };
+  if (!scope || !current() || typeof chatPush.takeCall !== 'function') return false;
+  const invitation = await chatPush.takeCall();
+  if (!current() || !/^[a-f0-9]{32}$/.test(invitation?.callId || '')) return false;
+  const connection = integration.connection;
+  connection.setCallingForeground(true);
+  const started = await connection.start();
+  if (!current() || !started?.accepted) return false;
+  return connection.resumeIncomingCall(invitation.callId);
+}
+
 export function useChatPush({ chatPush, integration, scope, status, language, navigation }) {
   useEffect(() => {
     if (!chatPush) return;
@@ -89,23 +104,28 @@ export function useChatPush({ chatPush, integration, scope, status, language, na
       }
     };
     const open = () => openVerifiedPushRoom({ chatPush, integration, scope, nav: navigation.current, signal }).catch(() => {});
+    const openCall = () => openVerifiedIncomingCall({ chatPush, integration, scope, signal }).catch(() => {});
     const focus = AppState.addEventListener('change', value => {
       if (value !== 'active') return;
       open();
+      openCall();
       register();
     });
     const tap = DeviceEventEmitter.addListener('EZonePushOpened', open);
+    const callTap = DeviceEventEmitter.addListener('EZoneCallPushOpened', openCall);
     const token = DeviceEventEmitter.addListener('EZonePushTokenChanged', () => {
       if (registering) tokenChanged = true;
       else register();
     });
     const unlistenNavigation = nav?.addListener?.('state', open);
     open();
+    openCall();
     register();
     return () => {
       work.abort();
       focus.remove();
       tap.remove();
+      callTap.remove();
       token.remove();
       unlistenNavigation?.();
     };

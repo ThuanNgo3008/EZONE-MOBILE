@@ -197,10 +197,10 @@ In a separate terminal while the Local Demo backend/emulators are running:
 ```powershell
 Set-Location Frontend/Chat
 $env:VITE_ADMIN_LOCAL_DEMO='true'
-npx vite --host 127.0.0.1 --port 3000 --strictPort
+npm run dev -- --host localhost --port 3000 --strictPort
 ```
 
-Open `http://127.0.0.1:3000/admin.html` and use the **local operator bootstrap** available only in `VITE_ADMIN_LOCAL_DEMO=true` mode to sign in with an authorized emulator moderator account.
+Open `http://localhost:3000/admin.html` and use the **disposable local operator** available only in `VITE_ADMIN_LOCAL_DEMO=true` mode. The current Vite build contains only this Admin workspace; the old student-facing web chat is retired.
 
 ---
 

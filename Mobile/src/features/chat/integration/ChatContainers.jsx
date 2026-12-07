@@ -27,6 +27,9 @@ function errorText(code, t) {
   return code ? t('chat.error') : false;
 }
 const foreground = () => !AppState?.currentState || AppState.currentState === 'active';
+export const shouldPollIdentityReveal = (status, connectionState) =>
+  status !== 'Revealed' && connectionState !== 'connected';
+export const IDENTITY_REVEAL_FALLBACK_INTERVAL_MS = 30000;
 function relativeMessageTime(value, now, language) {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return undefined;
@@ -65,6 +68,31 @@ export function ChatRoomListContainer({ onOpenRoom, safeAreaEdges, focused = tru
 
   const inboxRevision = transport?.inboxRevision ?? 0;
   const inboxRefresh = useRef({ timer: null, nextAt: 0 });
+  const revealRefresh = useRef({ wasFocused: false, lastStartedAt: 0, flight: null });
+
+  useEffect(() => {
+    const state = revealRefresh.current;
+    const refresh = () => {
+      if (!focused || !scope || data.moderation?.chatRestricted === true ||
+          !store.refreshRevealedProfiles || !foreground()) return;
+      if (!store.getSnapshot().list.loaded) return;
+      if (state.flight) return;
+      // Coalesce the navigation-focus and AppState-active signals that can be
+      // emitted together when the app returns from background.
+      if (Date.now() - state.lastStartedAt < 1500) return;
+      state.lastStartedAt = Date.now();
+      state.flight = store.refreshRevealedProfiles()
+        .catch(() => ({ accepted: false }))
+        .finally(() => { state.flight = null; });
+    };
+    if (focused && !state.wasFocused) refresh();
+    state.wasFocused = focused;
+    if (!focused || !scope) return undefined;
+    const subscription = AppState.addEventListener('change', next => {
+      if (next === 'active') refresh();
+    });
+    return () => subscription?.remove?.();
+  }, [data.moderation?.chatRestricted, focused, scope, store]);
 
   const [clockNow, setClockNow] = useState(Date.now());
 
@@ -347,7 +375,8 @@ function useRoom(
         transcript?.error;
   const realtimeInterrupted = kind === 'conversation' &&
     (['failed', 'disconnected', 'reconnecting'].includes(transport.state) ||
-      !!transport.rooms[roomId]?.error);
+      !!transport.rooms[roomId]?.error ||
+      !!transport.rooms[roomId]?.recovering);
   const loadOlder = () =>
     run(
       ticket,
@@ -428,7 +457,9 @@ function useRoom(
         }
         : undefined,
     reconcileSend: () => {
-      if (valid(ticket)) store.reconcileMessages(roomId).catch(() => { });
+      return valid(ticket)
+        ? store.reconcileSend(roomId)
+        : Promise.resolve({ accepted: false, outcome: 'not_submitted' });
     },
     mutateMessage:
       typeof store.mutateMessage === 'function'
@@ -600,6 +631,7 @@ export function AnonymousChatContainer({
       onReviewSend={
         state.moderation?.chatRestricted ? undefined : state.reconcileSend
       }
+      sendReconciliationLoading={state.sendState?.reconciling === true}
       sendError={
         state.sendState?.error === 'chat_restricted' &&
           state.moderation?.chatRestricted
@@ -817,10 +849,9 @@ export function IdentityRevealContainer({
     // Realtime RevealChanged is primary. Poll only as a slower fallback.
     const timer = setInterval(() => {
       const value = store.getSnapshot().reveals[roomId]?.value;
-      if (value?.status !== 'Revealed' &&
-          (value?.status === 'Pending' || connection.getSnapshot().state !== 'connected'))
+      if (shouldPollIdentityReveal(value?.status, connection.getSnapshot().state))
         refresh();
-    }, 10000);
+    }, IDENTITY_REVEAL_FALLBACK_INTERVAL_MS);
     const watcher = connection.watchRoom(roomId);
     connection
       .start()
@@ -916,7 +947,13 @@ export function RevealedChatContainer({
     if (!state.scope || !store.loadReveal) return;
     if (foreground() && focused.current() && session.getSnapshot().accountKey === state.scope)
       store.loadReveal(roomId).catch(() => { });
-  }, [store, session, state.scope, roomId]);
+    const appState = AppState.addEventListener('change', next => {
+      if (next === 'active' && foreground() && focused.current() &&
+          session.getSnapshot().accountKey === state.scope)
+        store.loadReveal(roomId).catch(() => { });
+    });
+    return () => appState?.remove?.();
+  }, [store, session, state.scope, roomId, conversationFocused]);
   const sendCode = currentSendCode(state);
   const access = revealAccess(state.room, state.reveal);
   if (access && sharing.open)
@@ -1015,6 +1052,8 @@ export function RevealedChatContainer({
         : sendCode && !['moderation_review', 'moderation_blocked', 'chat_restricted'].includes(sendCode)
           ? t(['moderation_dismissed', 'moderation_unavailable', 'moderation_length'].includes(sendCode)
             ? `moderation.${sendCode}` : 'chat.sendError') : undefined}
+      onReviewSend={state.moderation?.chatRestricted ? undefined : state.reconcileSend}
+      sendReconciliationLoading={state.sendState?.reconciling === true}
       onRestrictionInfo={onModerationDetails}
       safetyState={
         state.moderation?.chatRestricted

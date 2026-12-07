@@ -22,12 +22,12 @@ public interface ISmartMatchInference
     Task EnsureReadyAsync(CancellationToken cancellation);
     Task<SmartSemanticScore[]> RankAsync(IReadOnlyList<SmartMatchPreferences> preferences, CancellationToken cancellation);
 }
-public sealed class LocalSmartMatchInference(IConfiguration configuration) : ISmartMatchInference
+public sealed class LocalSmartMatchInference(IConfiguration configuration, Func<HttpClient>? clientFactory = null) : ISmartMatchInference
 {
     public const string Model = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2";
     public const string Revision = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42";
     // Fixed loopback destination. No arbitrary provider URLs or cloud credentials.
-    private static HttpClient CreateClient() => new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
+    private HttpClient CreateClient() => clientFactory?.Invoke() ?? new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
         { BaseAddress = new Uri("http://127.0.0.1:5055"), Timeout = TimeSpan.FromSeconds(10) };
     private void CheckEnabled()
     {

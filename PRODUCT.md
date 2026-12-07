@@ -17,7 +17,9 @@ The product must support a credible academic demonstration and technical defense
 ## Technical context and source authority
 
 - The mobile application uses React Native CLI and JavaScript in `Mobile/`. JSX and JavaScript screens already exist, alongside scaffold TypeScript configuration and tests.
-- The existing React web application is in `Frontend/Chat/`.
+- The student-facing product UI is React Native in `Mobile/`. `Frontend/Chat/`
+  retains the separate browser-based Admin moderation workspace; it is not a
+  second student chat application.
 - The backend uses ASP.NET Core 8 Web API, Firebase Authentication, Cloud Firestore, and SignalR in `Backend/WebChatEIU/`.
 - Authentication uses Firebase. Verified business rules and current backend source take precedence over outdated README text and legacy frontend calls.
 - The backend source inspected for initialization is commit `2bf77ddfedad7fa629f9580e1f03197f4e9d77f0`. The working branch at initialization is `codex/frontend-rebuild`.

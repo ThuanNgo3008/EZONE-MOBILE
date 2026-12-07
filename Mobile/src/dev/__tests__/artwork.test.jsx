@@ -9,6 +9,7 @@ import ArtworkReview from '../ArtworkReview';
 jest.mock('react-native-svg', () => ({
   __esModule: true,
   default: 'Svg',
+  SvgXml: 'SvgXml',
   Path: 'Path',
   G: 'G',
   Circle: 'Circle',
@@ -20,6 +21,15 @@ jest.mock('react-native', () => ({
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   StyleSheet: { create: value => value },
+}));
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: 'SafeAreaView',
+  SafeAreaProvider: 'SafeAreaProvider',
+  useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 24, left: 0 }),
+}));
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  __esModule: true,
+  default: { getItem: jest.fn(async () => null), setItem: jest.fn(async () => {}) },
 }));
 jest.mock('../../shared/ui', () => ({ AppText: 'Text' }));
 jest.mock('../../shared/i18n', () => ({
@@ -52,7 +62,7 @@ test.each([
     const master = fs.readFileSync(
       path.resolve(
         __dirname,
-        '../../../../docs/ui-preview/assets/animals/anonymous-' +
+        'fixtures/anonymous-' +
           species +
           '.svg',
       ),
@@ -119,7 +129,6 @@ test.each([36, 55, 104, 120])(
 
 test.each([
   undefined,
-  'Anonymous Owl',
   'concept:rabbit',
   'constructor',
   'private@example.invalid',
@@ -133,6 +142,14 @@ test.each([
     );
   },
 );
+
+test('a registered future concept renders its own SVG without substituting Fox or Panda', () => {
+  render(<AnimalArtwork identifier="Anonymous Owl" />);
+  expect(tree.root.findByType('SvgXml').props.accessibilityLabel).toBe(
+    'Anonymous Owl',
+  );
+  expect(tree.root.findAllByType('Svg')).toHaveLength(0);
+});
 
 test('decorative rendering avoids duplicate accessibility announcements', () => {
   render(<AnimalArtwork identifier="Anonymous Fox" decorative />);

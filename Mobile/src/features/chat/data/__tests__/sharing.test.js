@@ -15,7 +15,7 @@ async function setup(
     }),
   },
 ) {
-  const h = integrationHarness({ sharingIO: io });
+  const h = integrationHarness({ sharingIO: io, enableMessageMutations: true });
   owners.push(h);
   await h.signIn();
   return h;
@@ -234,8 +234,10 @@ test('location details scrub inactive coordinates; normal typed messages never i
   expect(message).not.toHaveProperty('url');
   expect(message).not.toHaveProperty('latitude');
 });
-test('room-scoped sharing notification reconciles authoritative history and ignores foreign/logout callbacks', async () => {
+test('room-scoped sharing notification reads one authorized message, deduplicates versions and ignores foreign/logout callbacks', async () => {
   const h = await setup();
+  await h.store.loadRoom('room-a');
+  await h.store.loadMessages('room-a');
   const watch = h.connection.watchRoom('room-a');
   await h.connection.start();
   await watch.ready;
@@ -248,28 +250,35 @@ test('room-scoped sharing notification reconciles authoritative history and igno
   });
   await ticks();
   expect(h.fetchImpl.mock.calls.length).toBe(before);
-  h.server.messages.set('room-a', [
-    {
-      messageId: id,
-      kind: 'Image',
-      senderRole: 'User2',
-      content: '',
-      createdAt: '2026-11-28T00:00:00Z',
-      version: 0,
-    },
-  ]);
+  const sharedMessage = {
+    messageId: id,
+    kind: 'Image',
+    senderRole: 'User2',
+    content: '',
+    createdAt: '2026-11-28T00:00:00Z',
+    version: 0,
+  };
+  h.server.override = url => url.endsWith(`/firebase-chat-messages/room-a/${id}`)
+    ? http(200, sharedMessage) : undefined;
+  const pagesBefore = h.fetchImpl.mock.calls.filter(([url]) =>
+    url.includes('/firebase-chat-messages/room-a?')).length;
   c.emit('SharingChanged', {
     roomId: 'room-a',
     messageId: id,
     version: 0,
     url: 'https://never.invalid',
   });
+  c.emit('SharingChanged', { roomId: 'room-a', messageId: id, version: 0 });
   for (let i = 0; i < 4; i++) await ticks();
   expect(
     h.store
       .getSnapshot()
       .transcripts['room-a'].messages.filter(x => x.messageId === id),
   ).toHaveLength(1);
+  expect(h.fetchImpl.mock.calls.filter(([url]) =>
+    url.includes('/firebase-chat-messages/room-a?')).length).toBe(pagesBefore);
+  expect(h.fetchImpl.mock.calls.filter(([url]) =>
+    url.endsWith(`/firebase-chat-messages/room-a/${id}`))).toHaveLength(1);
   watch.release();
   await h.session.signOut();
   c.emit('SharingChanged', { roomId: 'room-a', messageId: id, version: 5 });

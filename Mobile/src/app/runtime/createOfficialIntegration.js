@@ -88,6 +88,7 @@ export function createOfficialIntegration({ onAccountInvalidated } = {}) {
         } finally { clearTimeout(timer); }
       },
       takeRoom: () => native.takeChatPushRoom(),
+      takeCall: () => native.takeIncomingCall?.(),
       async register(body, signal) {
         const scope = integration.session.getSnapshot().accountKey;
         const result = await pushRequest({ method: 'PUT', path: '/firebase-chat-push', body, signal });

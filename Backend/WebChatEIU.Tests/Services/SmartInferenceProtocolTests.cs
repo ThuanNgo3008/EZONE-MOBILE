@@ -18,8 +18,9 @@ public sealed class SmartInferenceProtocolTests
     {
         // Protocol stub only: these scores are not model inference evidence.
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        using var listener = new TcpListener(IPAddress.Loopback, 5055);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
+        var endpoint = (IPEndPoint)listener.LocalEndpoint;
         var receive = Task.Run(async () =>
         {
             using var peer = await listener.AcceptTcpClientAsync(timeout.Token);
@@ -55,7 +56,9 @@ public sealed class SmartInferenceProtocolTests
         }, timeout.Token);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             { ["SmartMatching:Enabled"] = "true" }).Build();
-        var scores = await new LocalSmartMatchInference(config).RankAsync(
+        var scores = await new LocalSmartMatchInference(config, () => new HttpClient(
+            new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
+            { BaseAddress = new Uri($"http://127.0.0.1:{endpoint.Port}"), Timeout = TimeSpan.FromSeconds(10) }).RankAsync(
             [new("Âm nhạc", ["guitar"]), new("Music", ["guitar"])], timeout.Token);
         Assert.Equal(new SmartSemanticScore(.8, .9), Assert.Single(scores));
         await receive;

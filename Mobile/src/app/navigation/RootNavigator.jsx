@@ -26,14 +26,18 @@ function SafetyRoute({ route, navigation }) {
   if (!routeAvailable(route.name, session)) return null;
   try { assertRouteParams(route.name, route.params); } catch { return null; }
   const onBack = () => navigation.goBack();
-  if (route.name === SUPPORT_ROUTES.SAFETY)
+  if (route.name === SUPPORT_ROUTES.SAFETY) {
+    const props = getScreenProps?.({ route, session }) || {};
     return (
       <SafetySupportScreen
+        {...props}
         onBack={onBack}
-        onReports={() => navigation.navigate(SUPPORT_ROUTES.REPORTS)}
+        onReports={session.status === SESSION_STATES.AUTHENTICATED
+          ? () => navigation.navigate(SUPPORT_ROUTES.REPORTS) : undefined}
         onAppeals={() => navigation.navigate(SUPPORT_ROUTES.APPEALS)}
       />
     );
+  }
   const loadReports = getScreenProps?.({ route, session })?.loadReports;
   return <MyReportsScreen key={sessionTreeKey(session)} onBack={onBack} loadReports={loadReports} />;
 }
@@ -153,9 +157,11 @@ export default function RootNavigator({
           name={ROUTES.ABOUT_EZONE}
           component={BOUND_SCREENS[ROUTES.ABOUT_EZONE]}
         />
+        {status === SESSION_STATES.AUTHENTICATED || status === SESSION_STATES.ACCOUNT_INELIGIBLE ? (
+          <Stack.Screen name={SUPPORT_ROUTES.SAFETY} component={SafetyRoute} />
+        ) : null}
         {status === SESSION_STATES.AUTHENTICATED ? (
           <>
-            <Stack.Screen name={SUPPORT_ROUTES.SAFETY} component={SafetyRoute} />
             <Stack.Screen name={SUPPORT_ROUTES.REPORTS} component={SafetyRoute} />
           </>
         ) : null}

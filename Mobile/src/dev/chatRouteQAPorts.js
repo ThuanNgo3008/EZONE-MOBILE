@@ -27,7 +27,6 @@ export function createChatRouteQAPorts({
   const sentMessages = new Map();
   const closedFixtureRooms = new Set();
   let reportSerial = 0;
-  let messageSerial = 0;
   const queues = new Map(),
     reservations = new Map(),
     matchedRooms = new Map(),
@@ -170,17 +169,26 @@ export function createChatRouteQAPorts({
       if (
         typeof input.content !== 'string' ||
         !input.content.trim() ||
-        input.content.length > 2000
+        input.content.length > 2000 ||
+        typeof input.idempotencyKey !== 'string' ||
+        !/^[a-f0-9]{32}$/.test(input.idempotencyKey)
       )
         return reply(400);
+      const messages = sentMessages.get(input.roomId) || [];
+      const existing = messages.find(message => message.messageId === input.idempotencyKey);
+      if (existing) {
+        if (existing.senderRole !== selected.myRole || existing.content !== input.content.trim())
+          return reply(409, { code: 'idempotency_conflict' });
+        return reply(200, existing);
+      }
       const message = {
-        messageId: `offline-message-${++messageSerial}`,
+        messageId: input.idempotencyKey,
         senderRole: selected.myRole,
         content: input.content.trim(),
         createdAt: '2026-11-01T09:02:00Z',
       };
       sentMessages.set(input.roomId, [
-        ...(sentMessages.get(input.roomId) || []),
+        ...messages,
         message,
       ]);
       return reply(200, message);
@@ -261,15 +269,18 @@ export function createChatRouteQAPorts({
     const rooms = availableRooms(account);
     if (target.pathname === '/api/firebase-chat-rooms')
       return reply(200, { rooms, nextCursor: null });
-    const id = decodeURIComponent(target.pathname.split('/').pop());
-    const selected = rooms.find(value => value.roomId === id);
-    if (!selected) return reply(404);
-    if (matchedRooms.has(id) && roomAccess === 'denied') return reply(403);
-    if (matchedRooms.has(id) && roomAccess === 'closed')
-      selected.status = 'Closed';
-    if (target.pathname.startsWith('/api/firebase-chat-rooms/'))
-      return reply(200, selected);
-    if (target.pathname.startsWith('/api/firebase-chat-messages/'))
+    const messageRoute = /^\/api\/firebase-chat-messages\/([^/]+)(?:\/([^/]+))?$/.exec(target.pathname);
+    if (messageRoute) {
+      const id = decodeURIComponent(messageRoute[1]);
+      const selected = rooms.find(value => value.roomId === id);
+      if (!selected) return reply(404);
+      if (matchedRooms.has(id) && roomAccess === 'denied') return reply(403);
+      if (matchedRooms.has(id) && roomAccess === 'closed') selected.status = 'Closed';
+      if (messageRoute[2]) {
+        const messageId = decodeURIComponent(messageRoute[2]);
+        const message = (sentMessages.get(id) || []).find(value => value.messageId === messageId);
+        return message ? reply(200, message) : reply(404);
+      }
       return reply(200, {
         messages: [
           ...(sentMessages.get(id) || []).slice().reverse(),
@@ -286,6 +297,15 @@ export function createChatRouteQAPorts({
         nextCursor: null,
         hasMore: false,
       });
+    }
+    const id = decodeURIComponent(target.pathname.split('/').pop());
+    const selected = rooms.find(value => value.roomId === id);
+    if (!selected) return reply(404);
+    if (matchedRooms.has(id) && roomAccess === 'denied') return reply(403);
+    if (matchedRooms.has(id) && roomAccess === 'closed')
+      selected.status = 'Closed';
+    if (target.pathname.startsWith('/api/firebase-chat-rooms/'))
+      return reply(200, selected);
     throw new Error('Unexpected offline Chat path');
   };
   const createConnection = ({ accessTokenFactory }) => {

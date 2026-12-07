@@ -197,7 +197,7 @@ export function createAdminClient(
     if (credentials.expiresAt - clock() < 30000) await renew();
     if (epoch !== generation || !credentials) throw new AdminError("stale");
     return transport(
-      `${config.api}/firebase-admin/moderation/${path}`,
+      `${config.api}/api/firebase-admin/moderation/${path}`,
       {
         method: body === undefined ? "GET" : "POST",
         headers: {

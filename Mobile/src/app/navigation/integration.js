@@ -38,7 +38,9 @@ export function routeAvailable(name, session) {
       SESSION_STATES.AUTHENTICATED,
       SESSION_STATES.ACCOUNT_INELIGIBLE,
     ].includes(sessionBranch(session));
-  if (name === SUPPORT_ROUTES.SAFETY || name === SUPPORT_ROUTES.REPORTS)
+  if (name === SUPPORT_ROUTES.SAFETY)
+    return [SESSION_STATES.AUTHENTICATED, SESSION_STATES.ACCOUNT_INELIGIBLE].includes(sessionBranch(session));
+  if (name === SUPPORT_ROUTES.REPORTS)
     return sessionBranch(session) === SESSION_STATES.AUTHENTICATED;
   const owner = ROUTE_CONTRACTS[name]?.owner,
     status = sessionBranch(session);

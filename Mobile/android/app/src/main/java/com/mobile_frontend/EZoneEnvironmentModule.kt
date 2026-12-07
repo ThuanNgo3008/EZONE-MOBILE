@@ -42,6 +42,14 @@ class EZoneEnvironmentModule(private val context: ReactApplicationContext): Reac
      }
  }
 
+ @ReactMethod fun takeIncomingCall(promise: Promise) {
+     val activity = context.currentActivity ?: return promise.resolve(null)
+     activity.runOnUiThread {
+         val callId = EZoneNotificationState.takeCall(context, activity.intent)
+         promise.resolve(callId?.let { Arguments.createMap().apply { putString("callId", it) } })
+     }
+ }
+
  @ReactMethod fun playChatNotification() {
      if (!EZoneNotificationState.foreground) return
      try {

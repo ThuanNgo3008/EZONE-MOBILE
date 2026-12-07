@@ -20,6 +20,8 @@ const fail = code => {
 const object = value =>
   value && typeof value === 'object' && !Array.isArray(value);
 export const validRole = role => role === 'User1' || role === 'User2';
+export const validIdempotencyKey = value =>
+  typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 export const validRoomId = id =>
   typeof id === 'string' &&
   !!id.trim() &&
@@ -321,8 +323,10 @@ export function createChatApi({
     )
       fail('invalid_response');
     const optionalFields = revealOptionalFields(dto.policyVersion);
-    const partnerProfile = dto.status === 'Revealed'
-      ? projectRevealProfile(dto.partnerProfile, dto.policyVersion, Array.isArray(dto.disclosedFields) ? dto.disclosedFields : [])
+    const mutualReveal = dto.status === 'Revealed' && dto.ownConsented && dto.partnerConsented;
+    const disclosedFields = Array.isArray(dto.disclosedFields) ? dto.disclosedFields : [];
+    const partnerProfile = mutualReveal
+      ? projectRevealProfile(dto.partnerProfile, dto.policyVersion, disclosedFields, true)
       : null;
     return {
       roomId,
@@ -337,8 +341,13 @@ export function createChatApi({
         ? { nameVersion: dto.nameVersion }
         : {}),
       disclosedFields: partnerProfile ? Object.keys(partnerProfile) : ['displayName'],
-      ...(optionalFields.length > 0 && object(dto.ownProfile)
-        ? { ownProfile: projectRevealProfile(dto.ownProfile, dto.policyVersion, optionalFields) }
+      ...(object(dto.ownProfile) && (mutualReveal || optionalFields.length > 0)
+        ? { ownProfile: projectRevealProfile(
+          dto.ownProfile,
+          dto.policyVersion,
+          mutualReveal ? [...optionalFields, 'profilePhoto'] : optionalFields,
+          mutualReveal,
+        ) }
         : {}),
       ownDisplayName:
         typeof dto.ownDisplayName === 'string' ? dto.ownDisplayName : undefined,
@@ -580,10 +589,11 @@ export function createChatApi({
       mutateRoom(roomId, 'unmatch', undefined, signal),
     reportRoom: (roomId, body, { signal } = {}) =>
       mutateRoom(roomId, 'reports', body, signal),
-    async sendMessage(roomId, content, { signal } = {}) {
+    async sendMessage(roomId, content, { signal, idempotencyKey } = {}) {
       if (typeof authorizedSendRequest !== 'function') fail('sending_disabled');
       if (
         !validRoomId(roomId) ||
+        !validIdempotencyKey(idempotencyKey) ||
         typeof content !== 'string' ||
         !content.trim() ||
         content.length > 2000
@@ -601,7 +611,7 @@ export function createChatApi({
         response = await authorizedSendRequest({
           method: 'POST',
           path: '/firebase-chat-messages',
-          body: { roomId, content },
+          body: { roomId, content, idempotencyKey },
           signal,
         });
       } catch {
@@ -637,6 +647,10 @@ export function createChatApi({
           error.caseId = response.body.caseId;
         throw error;
       }
+      // A key collision is not proof that this draft was rejected: retain the
+      // uncertain lock and require an exact-message reconciliation.
+      if (response?.status === 409 && response.body?.code === 'idempotency_conflict')
+        fail('send_reconciliation_conflict');
       const rejected = {
         400: 'invalid_request',
         401: 'unauthorized',
@@ -653,6 +667,7 @@ export function createChatApi({
       try {
         const message = parseChatMessage(response.body);
         if (
+          message.messageId !== idempotencyKey ||
           !message.createdAt ||
           message.senderRole !== selected.myRole ||
           message.content !== content.trim()

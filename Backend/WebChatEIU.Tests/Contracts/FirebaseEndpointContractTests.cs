@@ -29,6 +29,7 @@ public class FirebaseEndpointContractTests
         { typeof(FirebaseChatPushController), nameof(FirebaseChatPushController.Register), "PUT", "api/firebase-chat-push", true },
         { typeof(FirebaseChatMessagesController), nameof(FirebaseChatMessagesController.SendMessage), "POST", "api/firebase-chat-messages", true },
         { typeof(FirebaseChatMessagesController), nameof(FirebaseChatMessagesController.GetMessages), "GET", "api/firebase-chat-messages/{roomId}", true },
+        { typeof(FirebaseChatMessagesController), nameof(FirebaseChatMessagesController.GetMessage), "GET", "api/firebase-chat-messages/{roomId}/{messageId}", true },
         { typeof(FirebaseChatRoomsController), nameof(FirebaseChatRoomsController.TestCreateRoom), "POST", "api/firebase-chat-rooms/test-create", true },
         { typeof(FirebaseChatRoomsController), nameof(FirebaseChatRoomsController.GetRoomById), "GET", "api/firebase-chat-rooms/{roomId}", true },
         { typeof(FirebaseChatRoomsController), nameof(FirebaseChatRoomsController.CreateReport), "POST", "api/firebase-chat-rooms/{roomId}/reports", true },

@@ -1,7 +1,7 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { AppState, DeviceEventEmitter, PermissionsAndroid } from 'react-native';
-import { openVerifiedPushRoom, useChatPush } from './useChatPush';
+import { openVerifiedIncomingCall, openVerifiedPushRoom, useChatPush } from './useChatPush';
 import { NAVIGATORS, ROUTES } from '../navigation/routes';
 jest.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: jest.fn(() => ({ remove: jest.fn() })) },
@@ -58,6 +58,44 @@ test('push refuses an unauthorized room and ignores a response after account cha
   });
   await expect(openVerifiedPushRoom(context)).resolves.toBe(false);
   expect(context.nav.navigate).not.toHaveBeenCalled();
+});
+
+test('call notification only resumes through the current authenticated session and server transport', async () => {
+  const context = fixture();
+  const calling = { resumeIncomingCall: jest.fn(async () => true) };
+  const connection = {
+    calling,
+    setCallingForeground: jest.fn(),
+    start: jest.fn(async () => ({ accepted: true })),
+    resumeIncomingCall: calling.resumeIncomingCall,
+  };
+  context.integration.connection = connection;
+  context.chatPush.takeCall = jest.fn(async () => ({ callId: 'a'.repeat(32) }));
+
+  await expect(openVerifiedIncomingCall(context)).resolves.toBe(true);
+  expect(connection.setCallingForeground).toHaveBeenCalledWith(true);
+  expect(connection.start).toHaveBeenCalledTimes(1);
+  expect(connection.resumeIncomingCall).toHaveBeenCalledWith('a'.repeat(32));
+
+  context.account.accountKey = 'different-session';
+  await expect(openVerifiedIncomingCall(context)).resolves.toBe(false);
+});
+
+test('unauthenticated and malformed call notifications are not consumed into calling state', async () => {
+  const context = fixture();
+  context.account.status = 'bootstrapping';
+  context.chatPush.takeCall = jest.fn(async () => ({ callId: 'bad' }));
+  context.integration.connection = {
+    setCallingForeground: jest.fn(),
+    start: jest.fn(),
+    resumeIncomingCall: jest.fn(),
+  };
+  await expect(openVerifiedIncomingCall(context)).resolves.toBe(false);
+  expect(context.chatPush.takeCall).not.toHaveBeenCalled();
+
+  context.account.status = 'authenticated';
+  await expect(openVerifiedIncomingCall(context)).resolves.toBe(false);
+  expect(context.integration.connection.start).not.toHaveBeenCalled();
 });
 
 test('Android creates its channel, respects permission, refreshes changed tokens and clears on sign-out', async () => {

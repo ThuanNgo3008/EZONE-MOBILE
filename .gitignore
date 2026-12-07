@@ -36,3 +36,6 @@ application_default_credentials.json
 .xcode.env.local
 /Mobile/android/app/src/realFirebase/google-services.json
 /firebase-debug.log
+emulator_*.log
+/.agents/
+/.codex/

@@ -1,7 +1,8 @@
 import { prepareChatSend } from '../sendIntent';
-import { isOwnMessage } from '../chatApi';
+import { ChatDataError, isOwnMessage } from '../chatApi';
 import { deferred, detailDto, messageDto } from './fixtures';
 import { http, integrationHarness, ticks } from './integrationFixtures';
+import { CHAT_RECOVERY_DELAYS_MS } from '../chatConnectionManager';
 
 const owners = [];
 const setup = options => {
@@ -12,6 +13,10 @@ const setup = options => {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(1000000);
+});
+test('automatic recovery uses exponential delays capped at 30 seconds', () => {
+  expect(CHAT_RECOVERY_DELAYS_MS).toEqual([1000, 2000, 4000, 8000, 16000, 30000]);
+  expect(CHAT_RECOVERY_DELAYS_MS.at(-1)).toBeLessThanOrEqual(30000);
 });
 afterEach(async () => {
   for (const h of owners.splice(0)) await h.dispose();
@@ -189,8 +194,10 @@ test('reconnect rejoins each interested room and reconciles without registering 
     true,
   );
 });
-test('reconnect exhaustion becomes failed without starting another custom retry loop', async () => {
+test('reconnect exhaustion automatically rejoins and reconciles missed messages', async () => {
   const h = await connected();
+  const watched = h.connection.watchRoom('room-a');
+  await watched.ready;
   const c = h.connections[0];
   c.lifecycle.reconnecting();
   c.lifecycle.close(new Error('private details'));
@@ -199,7 +206,110 @@ test('reconnect exhaustion becomes failed without starting another custom retry 
     state: 'failed',
     error: 'connection_closed',
   });
-  expect(c.start).toHaveBeenCalledTimes(1);
+  h.server.messages.set('room-a', [messageDto('missed-during-outage')]);
+  await jest.advanceTimersByTimeAsync(999);
+  expect(h.connections).toHaveLength(1);
+  await jest.advanceTimersByTimeAsync(1);
+  await h.connection.flush();
+  expect(h.connections).toHaveLength(2);
+  expect(h.connection.getSnapshot().state).toBe('connected');
+  expect(h.connection.getSnapshot().rooms['room-a']).toMatchObject({
+    status: 'joined',
+    error: null,
+    recovering: false,
+  });
+  expect(h.store.getSnapshot().transcripts['room-a'].messages.map(x => x.messageId))
+    .toContain('missed-during-outage');
+  expect(h.connections[1].invoke).toHaveBeenCalledWith('JoinRoom', 'room-a');
+  watched.release();
+});
+
+test('automatic retries use increasing bounded delays after repeated failures', async () => {
+  let starts = 0;
+  const h = await connected({
+    configureConnection: c => {
+      starts += 1;
+      if (starts === 2)
+        c.start.mockRejectedValueOnce(new Error('temporary network outage'));
+    },
+  });
+  const watched = h.connection.watchRoom('room-a');
+  await watched.ready;
+  h.connections[0].lifecycle.close(new Error('connection lost'));
+  await h.connection.flush();
+
+  await jest.advanceTimersByTimeAsync(1000);
+  await h.connection.flush();
+  expect(h.connections).toHaveLength(2);
+  expect(h.connection.getSnapshot().state).toBe('failed');
+
+  await jest.advanceTimersByTimeAsync(1999);
+  expect(h.connections).toHaveLength(2);
+  await jest.advanceTimersByTimeAsync(1);
+  await h.connection.flush();
+  expect(h.connections).toHaveLength(3);
+  expect(h.connection.getSnapshot().state).toBe('connected');
+  watched.release();
+});
+
+test('foreground recovery pauses in background and resumes with backoff', async () => {
+  const h = await connected();
+  const watched = h.connection.watchRoom('room-a');
+  await watched.ready;
+  h.connection.setForeground(false);
+  h.connections[0].lifecycle.close(new Error('connection lost'));
+  await h.connection.flush();
+  await jest.advanceTimersByTimeAsync(50000);
+  expect(h.connections).toHaveLength(1);
+
+  h.connection.setForeground(true);
+  await jest.advanceTimersByTimeAsync(999);
+  expect(h.connections).toHaveLength(1);
+  await jest.advanceTimersByTimeAsync(1);
+  await h.connection.flush();
+  expect(h.connections).toHaveLength(2);
+  expect(h.connection.getSnapshot().state).toBe('connected');
+  watched.release();
+});
+
+test('automatic room recovery stops when server authorization denies membership', async () => {
+  const h = await connected();
+  const watched = h.connection.watchRoom('room-a');
+  await watched.ready;
+  h.server.override = url =>
+    url.endsWith('/firebase-chat-rooms/room-a') ? http(403) : null;
+  const c = h.connections[0];
+  c.lifecycle.reconnecting();
+  c.lifecycle.reconnected();
+  await h.connection.flush();
+
+  expect(h.connection.getSnapshot().state).toBe('connected');
+  expect(h.connection.getSnapshot().rooms['room-a']).toMatchObject({
+    status: 'unavailable',
+    error: 'forbidden',
+  });
+  const joinCount = c.invoke.mock.calls.filter(
+    ([method, id]) => method === 'JoinRoom' && id === 'room-a',
+  ).length;
+  await jest.advanceTimersByTimeAsync(120000);
+  expect(c.invoke.mock.calls.filter(
+    ([method, id]) => method === 'JoinRoom' && id === 'room-a',
+  )).toHaveLength(joinCount);
+  watched.release();
+});
+
+test('session authorization failure during reconnect clears protected chat and stops retrying', async () => {
+  const h = setup({
+    configureConnection: c =>
+      c.start.mockRejectedValueOnce(new ChatDataError('session_unavailable')),
+  });
+  await h.signIn();
+  h.connection.watchRoom('room-a');
+  expect(await h.connection.start()).toEqual({ accepted: false });
+  await h.connection.flush();
+  expect(h.connection.getSnapshot().state).toBe('disconnected');
+  expect(h.connection.getSnapshot().rooms).toEqual({});
+  await jest.advanceTimersByTimeAsync(120000);
   expect(h.connections).toHaveLength(1);
 });
 test('Closed history is never joined and has no send method', async () => {
@@ -526,6 +636,21 @@ test.each(['room-scoped', 'legacy'])(
     expect(h.connections).toHaveLength(1);
   },
 );
+test('room-scoped ReceiveMessage reconciles only its subscribed authorized room', async () => {
+  const h = await connected();
+  await h.connection.watchRoom('room-a').ready;
+  await h.connection.watchRoom('room-b').ready;
+  const before = h.fetchImpl.mock.calls.length;
+  h.connections[0].emit('ReceiveMessage', {
+    ...messageDto('new-message'),
+    roomId: 'room-a',
+  });
+  await h.connection.flush();
+  const paths = h.fetchImpl.mock.calls.slice(before).map(([url]) => url);
+  expect(paths.length).toBeGreaterThan(0);
+  expect(paths.every(path => path.includes('/room-a'))).toBe(true);
+  expect(paths.some(path => path.includes('/room-b'))).toBe(false);
+});
 test.each(['foreign-room', null, 'bad/room'])(
   'invalid or unwatched scoped room %p cannot trigger reconciliation',
   async roomId => {
@@ -550,12 +675,16 @@ test('authoritative sender echo before REST acknowledgement merges once and neve
   const h = await connected({ enableSending: true });
   await h.connection.watchRoom('room-a').ready;
   const saved = { ...messageDto('echo', 'User1'), content: 'Hello' };
+  let messageKey;
   h.server.override = (url, request) => {
     if (!url.endsWith('/firebase-chat-messages') || request.method !== 'POST')
       return undefined;
-    h.server.messages.set('room-a', [saved]);
-    h.connections[0].emit('ReceiveMessage', { ...saved, roomId: 'room-a' });
-    return http(200, saved);
+    const body = JSON.parse(request.body);
+    messageKey = body.idempotencyKey;
+    const message = { ...saved, messageId: body.idempotencyKey };
+    h.server.messages.set('room-a', [message]);
+    h.connections[0].emit('ReceiveMessage', { ...message, roomId: 'room-a' });
+    return http(200, message);
   };
   expect((await h.store.sendMessage('room-a', 'Hello')).outcome).toBe(
     'confirmed',
@@ -565,7 +694,7 @@ test('authoritative sender echo before REST acknowledgement merges once and neve
     h.store
       .getSnapshot()
       .transcripts['room-a'].messages.filter(
-        message => message.messageId === 'echo',
+        message => message.messageId === messageKey,
       ),
   ).toHaveLength(1);
   expect(

@@ -22,7 +22,6 @@ export default function SettingsScreen({
   onGuidelines,
   onAbout,
   onLogout,
-  restriction,
   onAppeals,
   onSafety,
   appealBusy = false,
@@ -49,14 +48,8 @@ export default function SettingsScreen({
     >
       <View style={styles.list}>
         <LanguageSelector row />
-        <SettingsRow label={t(onSafety ? 'support.title' : 'appeals.title')}
+        <SettingsRow label={t('support.title')}
           onPress={appealBusy ? undefined : onSafety || onAppeals} />
-        {restriction ? (
-          <AppText variant="bodyMedium" color={colors.textSecondary} style={styles.restriction}>
-            {t(restriction.scope === 'review' ? 'safetyNotice.review' : restriction.scope === 'chat'
-              ? 'safetyNotice.restricted' : 'safetyNotice.warning')}
-          </AppText>
-        ) : null}
         <SettingsRow label={t('welcome.guidelines')} onPress={onGuidelines} />
         <SettingsRow label={t('welcome.about')} onPress={onAbout} />
       </View>
@@ -105,5 +98,4 @@ const styles = StyleSheet.create({
     width: 8, height: 8, transform: [{ rotate: '45deg' }], marginRight: 4,
     borderRightWidth: 1.5, borderTopWidth: 1.5, borderColor: colors.primary,
   },
-  restriction: { paddingHorizontal: 12, paddingVertical: 8 },
 });

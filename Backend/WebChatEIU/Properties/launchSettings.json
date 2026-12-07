@@ -1,5 +1,18 @@
 {
   "profiles": {
+    "https": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "launchUrl": "swagger",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "CloudDemo__Enabled": "false",
+        "FIREBASE_AUTH_EMULATOR_HOST": "",
+        "FIRESTORE_EMULATOR_HOST": ""
+      },
+      "dotnetRunMessages": true,
+      "applicationUrl": "https://localhost:7281"
+    },
     "http": {
       "commandName": "Project",
       "launchBrowser": true,
@@ -9,16 +22,6 @@
       },
       "dotnetRunMessages": true,
       "applicationUrl": "http://0.0.0.0:5044"
-    },
-    "https": {
-      "commandName": "Project",
-      "launchBrowser": true,
-      "launchUrl": "swagger",
-      "environmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "Development"
-      },
-      "dotnetRunMessages": true,
-      "applicationUrl": "https://0.0.0.0:7281;http://0.0.0.0:5044"
     },
     "IIS Express": {
       "commandName": "IISExpress",

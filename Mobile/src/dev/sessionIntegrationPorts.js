@@ -45,6 +45,13 @@ export function createSessionIntegrationPorts() {
         : reply(400, { error: { message: 'INVALID_LOGIN_CREDENTIALS' } });
     }
     if (
+      endpoint.origin === 'https://identitytoolkit.googleapis.com' &&
+      path === '/v1/accounts:lookup' &&
+      endpoint.search === '?key=offline-integration-key' &&
+      scenario === 'verification'
+    )
+      return reply(503, { error: { message: 'FIXTURE_LOOKUP_UNAVAILABLE' } });
+    if (
       endpoint.origin === 'https://securetoken.googleapis.com' &&
       path === '/v1/token' &&
       endpoint.search === '?key=offline-integration-key'

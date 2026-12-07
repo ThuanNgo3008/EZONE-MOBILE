@@ -5,6 +5,7 @@ import React, {
   useReducer,
   useRef,
 } from 'react';
+import { AppState } from 'react-native';
 
 const Context = createContext(null);
 /** Unmounted composition only. Owns UI listeners/connection lifetime, NOT session
@@ -24,6 +25,13 @@ export function ChatUIProvider({
   if (initial.current !== integration)
     throw new Error('Remount ChatUIProvider to replace its integration');
   useEffect(() => {
+    const isForeground = value => !value || value === 'active';
+    integration.connection.setForeground?.(
+      isForeground(AppState?.currentState),
+    );
+    const appState = AppState?.addEventListener?.('change', next => {
+      integration.connection.setForeground?.(next === 'active');
+    });
     const removers = [
       integration.session,
       integration.store,
@@ -31,6 +39,8 @@ export function ChatUIProvider({
     ].map(port => port.subscribe(update));
     update(); // Close the render/subscription gap without initiating network I/O.
     return () => {
+      appState?.remove?.();
+      integration.connection.setForeground?.(false);
       removers.forEach(remove => remove());
       integration.connection.stop().catch(() => {}); // error is retained by the manager
     };

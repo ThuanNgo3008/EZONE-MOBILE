@@ -81,6 +81,53 @@ test('calling quota failure is reported without opening a media peer', async () 
   expect(h.media.open).not.toHaveBeenCalled();
 });
 
+test('a background call invitation is not shown or accepted as a live call', async () => {
+  const h = harness();
+  h.media.isForeground = () => false;
+  await h.session.attach(h.invoke);
+
+  h.receive('incoming');
+
+  expect(h.session.getSnapshot()).toMatchObject({
+    phase: 'idle',
+    available: true,
+  });
+  expect(h.media.requestPermissions).not.toHaveBeenCalled();
+  expect(h.media.open).not.toHaveBeenCalled();
+  expect(h.invoke.mock.calls.some(([, , action]) => action === 'accept')).toBe(false);
+});
+
+test('a notification resumes only a server-confirmed unexpired invitation without accepting or opening media', async () => {
+  const h = harness();
+  h.invoke.mockImplementation(async method => {
+    if (method === 'ListenForCalls') return true;
+    if (method === 'ResumeCall') return { ...dto, event: 'incoming' };
+    return undefined;
+  });
+  await h.session.attach(h.invoke);
+
+  await expect(h.session.resume(dto.callId)).resolves.toBe(true);
+
+  expect(h.session.getSnapshot()).toMatchObject({
+    phase: 'incoming', roomId: dto.roomId, kind: dto.kind, callId: dto.callId,
+  });
+  expect(h.invoke).toHaveBeenCalledWith('ResumeCall', dto.callId);
+  expect(h.invoke.mock.calls.some(([, , action]) => action === 'accept')).toBe(false);
+  expect(h.media.requestPermissions).not.toHaveBeenCalled();
+  expect(h.media.open).not.toHaveBeenCalled();
+});
+
+test('a stale or forged notification handle does not create an incoming call', async () => {
+  const h = harness();
+  h.invoke.mockImplementation(async method => method === 'ListenForCalls' ? true : undefined);
+  await h.session.attach(h.invoke);
+
+  await expect(h.session.resume('not-a-call-id')).resolves.toBe(false);
+  await expect(h.session.resume(dto.callId)).resolves.toBe(false);
+  expect(h.session.getSnapshot().phase).toBe('idle');
+  expect(h.media.open).not.toHaveBeenCalled();
+});
+
 test('voice only displays recovery after a connected call and releases tracks on expiry', async () => {
   const setRecoveryTimer = jest.fn(() => 11);
   const clearRecoveryTimer = jest.fn();

@@ -21,6 +21,7 @@ import { ROUTE_CONTRACTS } from '../routeContracts';
 import {
   sessionBranch,
   sessionTreeKey,
+  routeAvailable,
   scopedBinding,
   canOpen,
   navigateChecked,
@@ -157,9 +158,16 @@ test.each([
     expected,
     ROUTES.COMMUNITY_GUIDELINES,
     ROUTES.ABOUT_EZONE,
-    ...(status === S.AUTHENTICATED ? [SUPPORT_ROUTES.SAFETY, SUPPORT_ROUTES.REPORTS] : []),
+    ...([S.AUTHENTICATED, S.ACCOUNT_INELIGIBLE].includes(status) ? [SUPPORT_ROUTES.SAFETY] : []),
+    ...(status === S.AUTHENTICATED ? [SUPPORT_ROUTES.REPORTS] : []),
     ...([S.AUTHENTICATED, S.ACCOUNT_INELIGIBLE].includes(status) ? [SUPPORT_ROUTES.APPEALS] : []),
   ]);
+});
+test('account-ineligible banned users can reach Safety & Support and My Appeals, not My Reports', () => {
+  const session = { status: S.ACCOUNT_INELIGIBLE, accountKey: 'banned-account' };
+  expect(routeAvailable(SUPPORT_ROUTES.SAFETY, session)).toBe(true);
+  expect(routeAvailable(SUPPORT_ROUTES.APPEALS, session)).toBe(true);
+  expect(routeAvailable(SUPPORT_ROUTES.REPORTS, session)).toBe(false);
 });
 test('language changes preserve the account/tree identity; account or branch changes reset it', () => {
   mount(<RootNavigator session={auth} />);

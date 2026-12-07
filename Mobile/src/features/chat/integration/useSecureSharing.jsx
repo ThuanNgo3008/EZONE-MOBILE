@@ -62,6 +62,8 @@ export function useSecureSharing(state, roomId, isFocused = () => true) {
     state.reveal?.value?.status === 'Revealed' &&
     !state.reveal?.error &&
     !state.moderation?.chatRestricted;
+  const realtimeAvailable = state.connectionStatus === 'connected' &&
+    state.realtimeInterrupted !== true;
   latest.current = { authorized, isFocused, messages: state.messages, detail };
   const ownsRoom = useCallback(
     () =>
@@ -236,6 +238,8 @@ export function useSecureSharing(state, roomId, isFocused = () => true) {
   const previewId = detail?.messageId;
   const previewKind = detail?.kind;
   const previewExpiry = detail?.expiresAt;
+  const previewMessageVersion = state.messages.find(message =>
+    message.messageId === previewId)?.version;
   useEffect(() => {
     if (!previewId || !['Location', 'LiveLocation'].includes(previewKind)) return;
     const expiresAt = Date.parse(previewExpiry) || Date.now();
@@ -264,7 +268,7 @@ export function useSecureSharing(state, roomId, isFocused = () => true) {
         );
     };
     const expiry = setTimeout(expire, Math.max(0, expiresAt - Date.now()));
-    const timer = setInterval(async () => {
+    const refresh = async () => {
       if (!valid() || updating || Date.now() >= expiresAt) return;
       updating = true;
       try {
@@ -281,13 +285,20 @@ export function useSecureSharing(state, roomId, isFocused = () => true) {
       } finally {
         updating = false;
       }
-    }, 5000);
+    };
+    // SignalR message-version events are the primary refresh signal. A bounded
+    // REST poll remains active only while the room's realtime transport is down.
+    if (Number.isSafeInteger(previewMessageVersion) &&
+        previewMessageVersion > (detail?.version ?? -1) && realtimeAvailable)
+      refresh();
+    const timer = realtimeAvailable ? null : setInterval(refresh, 5000);
     return () => {
       viewing = false;
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
       clearTimeout(expiry);
     };
-  }, [previewId, previewKind, previewExpiry, store, roomId, current]);
+  }, [previewId, previewKind, previewExpiry, previewMessageVersion, detail?.version,
+    realtimeAvailable, store, roomId, current]);
   const perform = async (task, allowActivityResult = false) => {
     if (!current() || !authorized || life.current.busy) return;
     const epoch = life.current.epoch;
@@ -677,9 +688,9 @@ export function useSecureSharing(state, roomId, isFocused = () => true) {
       }
     };
     read();
-    const timer = setInterval(read, 10000);
-    return () => { active = false; clearInterval(timer); };
-  }, [authorized, current, previewId, roomId, watchedLocations, store]);
+    const timer = realtimeAvailable ? null : setInterval(read, 10000);
+    return () => { active = false; if (timer) clearInterval(timer); };
+  }, [authorized, current, previewId, realtimeAvailable, roomId, watchedLocations, store]);
   const visible =
     authorized &&
     life.current.scope === state.scope &&

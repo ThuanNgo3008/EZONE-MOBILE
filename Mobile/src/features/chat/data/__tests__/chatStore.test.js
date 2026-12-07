@@ -41,6 +41,96 @@ test('only a positive read receipt is reused for the same room and account', asy
   expect(markRead).toHaveBeenCalledTimes(3);
 });
 
+test('a confirmed read receipt clears only that conversation unread badge', async () => {
+  const request = jest.fn().mockResolvedValueOnce(list([
+    { ...roomDto('room-a'), unreadCount: 3 },
+    { ...roomDto('room-b'), unreadCount: 5 },
+  ]));
+  const markRead = jest.fn()
+    .mockResolvedValueOnce(ok({ markedRead: false }))
+    .mockResolvedValueOnce(ok({ markedRead: true }));
+  const store = createChatStore({
+    api: createChatApi({ authorizedRequest: request, authorizedReadReceiptRequest: markRead }),
+  });
+  store.setSession(active('account-a'));
+  await store.loadRooms();
+
+  await store.markRead('room-a', 'newest');
+  expect(store.getSnapshot().list.rooms.map(room => room.unreadCount)).toEqual([3, 5]);
+  await store.markRead('room-a', 'newest');
+  expect(store.getSnapshot().list.rooms.map(room => room.unreadCount)).toEqual([0, 5]);
+  await store.markRead('room-a', 'newest');
+  expect(markRead).toHaveBeenCalledTimes(2);
+  expect(store.getSnapshot().list.rooms.map(room => room.unreadCount)).toEqual([0, 5]);
+});
+
+test('avatar refresh revalidates only cached mutually revealed rooms in sequence', async () => {
+  const photos = { 'room-a': 'old-a', 'room-b': 'old-b', 'room-c': 'anonymous' };
+  const reveal = jest.fn(async roomId => ({
+    status: roomId === 'room-c' ? 'Anonymous' : 'Revealed',
+    partnerProfile: roomId === 'room-c' ? null : { displayName: 'Partner', profilePhoto: photos[roomId] },
+  }));
+  const api = {
+    listRooms: jest.fn(async () => ({
+      rooms: [
+        { ...roomDto('room-a'), unreadCount: 2, revealAvailable: true },
+        { ...roomDto('room-b'), revealAvailable: true },
+        { ...roomDto('room-c'), revealAvailable: false },
+      ],
+      nextCursor: null,
+    })),
+    reveal,
+  };
+  const store = createChatStore({ api, enableReveal: true });
+  store.setSession(active('account-a'));
+  await store.loadRooms();
+  store.setPrivateLabel('room-a', 'Private label');
+  await store.loadReveal('room-a');
+  await store.loadReveal('room-b');
+  await store.loadReveal('room-c');
+
+  photos['room-a'] = 'new-a';
+  photos['room-b'] = 'new-b';
+  const receipt = await store.refreshRevealedProfiles();
+
+  expect(receipt).toEqual({ accepted: true, refreshed: 2 });
+  expect(reveal.mock.calls.map(([id]) => id)).toEqual([
+    'room-a', 'room-b', 'room-c', 'room-a', 'room-b',
+  ]);
+  expect(store.getSnapshot().reveals['room-a'].value.partnerProfile.profilePhoto).toBe('new-a');
+  expect(store.getSnapshot().reveals['room-b'].value.partnerProfile.profilePhoto).toBe('new-b');
+  expect(store.getSnapshot().reveals['room-c'].value.partnerProfile).toBeNull();
+  expect(store.getSnapshot().list.rooms[0].unreadCount).toBe(2);
+  expect(store.getSnapshot().privateLabelsByRoomId['room-a']).toBe('Private label');
+});
+
+test('a recreated chat store loads the current authorized avatar after app restart', async () => {
+  let currentPhoto = 'old-photo';
+  const api = {
+    listRooms: jest.fn(async () => ({
+      rooms: [{ ...roomDto('room-a'), revealAvailable: true }], nextCursor: null,
+    })),
+    reveal: jest.fn(async () => ({
+      status: 'Revealed',
+      partnerProfile: { displayName: 'Partner', profilePhoto: currentPhoto },
+    })),
+  };
+  const first = createChatStore({ api, enableReveal: true });
+  first.setSession(active('account-a'));
+  await first.loadRooms();
+  await first.loadReveal('room-a');
+  expect(first.getSnapshot().reveals['room-a'].value.partnerProfile.profilePhoto).toBe('old-photo');
+  first.dispose();
+
+  currentPhoto = 'persisted-current-photo';
+  const afterRestart = createChatStore({ api, enableReveal: true });
+  afterRestart.setSession(active('account-a'));
+  await afterRestart.loadRooms();
+  await afterRestart.loadReveal('room-a');
+  expect(afterRestart.getSnapshot().reveals['room-a'].value.partnerProfile.profilePhoto)
+    .toBe('persisted-current-photo');
+});
+
 test('earlier history keeps its cursor and cached text through failure and a concurrent refresh', async () => {
   const { store, request } = setup();
   request.mockResolvedValueOnce(ok(detailDto())).mockResolvedValueOnce(ok({

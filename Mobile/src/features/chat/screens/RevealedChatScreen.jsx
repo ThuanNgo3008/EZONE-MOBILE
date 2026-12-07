@@ -1,7 +1,7 @@
 import SafetyNotice from '../components/SafetyNotice';
 import ChatFeedback from '../components/ChatFeedback';
 import PartnerTyping from '../components/PartnerTyping';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import {
   AppText,
@@ -50,6 +50,8 @@ export default function RevealedChatScreen({
   onRestrictionInfo,
   safetyState,
   sendBlocked = false,
+  onReviewSend,
+  sendReconciliationLoading = false,
   connectionStatus = 'unknown',
   conversationFocused = true,
   partnerTyping = false,
@@ -69,6 +71,11 @@ export default function RevealedChatScreen({
   const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState({}),
     [attachmentRoom, setAttachmentRoom] = useState(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const scoped = roomScope(room, roomId) && memberAccess(room, access);
   const identity = scoped ? disclosedIdentity(room, access) : null;
   const closed = scoped && room.status === 'Closed';
@@ -79,6 +86,8 @@ export default function RevealedChatScreen({
       : typeof roomId === 'string' && Object.hasOwn(drafts, roomId)
       ? drafts[roomId]
       : '';
+  const currentDraft = useRef('');
+  currentDraft.current = draft;
   const canSend =
     !!identity &&
     capability(room, access, 'textChat') &&
@@ -192,6 +201,25 @@ export default function RevealedChatScreen({
               onDetails={onRestrictionInfo}
             />
             {sendError ? <ChatFeedback style={styles.feedback}>{sendError}</ChatFeedback> : null}
+            {!closed && sendBlocked && onReviewSend ? (
+              <AppButton
+                title={sendReconciliationLoading ? t('chat.recoveringSend') : t('chat.reviewRecent')}
+                variant="text"
+                loading={sendReconciliationLoading}
+                onPress={() => {
+                  const checkedDraft = draft;
+                  Promise.resolve(onReviewSend()).then(receipt => {
+                    if (mounted.current && receipt?.accepted && receipt.clearDraft === true &&
+                        receipt.outcome === 'confirmed' &&
+                        currentDraft.current === checkedDraft) {
+                      onDraftChange?.('', checkedDraft);
+                      setDrafts(previous => previous[roomId] === checkedDraft
+                        ? { ...previous, [roomId]: '' } : previous);
+                    }
+                  }).catch(() => { /* Keep the draft and allow another status check. */ });
+                }}
+              />
+            ) : null}
             {closed ? (
               <AppText style={styles.notice}>{t('chat.readOnly')}</AppText>
             ) : access.chatRestricted || safetyState === 'restricted' || editing ? null : (

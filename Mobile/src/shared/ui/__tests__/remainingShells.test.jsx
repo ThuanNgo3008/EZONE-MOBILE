@@ -297,13 +297,19 @@ test('Edit validates interests, retains locale-independent fields and does not f
   act(() => button('profile.save').props.onPress());
   expect(save).toHaveBeenCalledTimes(1);
 });
-test('Settings persists language and links to dedicated appeals without an embedded form', async () => {
-  const open = jest.fn();
+test('Settings keeps moderation state out of the main list and links to Safety & Support', async () => {
+  const open = jest.fn(), appealFallback = jest.fn();
   const root = await render(Settings, {
-    restriction: { scope: 'chat' },
-    onAppeals: open,
+    restriction: { scope: 'review' },
+    onSafety: open,
+    onAppeals: appealFallback,
   });
   expect(root.findAllByType(AppTextInput)).toHaveLength(0);
+  expect(root.findAllByType('Pressable').some(node =>
+    node.props.accessibilityLabel === language.t('safetyNotice.review'),
+  )).toBe(false);
+  expect(text()).not.toContain(language.t('safetyNotice.review'));
+  expect(text()).not.toContain(language.t('safetyNotice.reviewBody'));
   const languageRow = () => root.findAllByType('Pressable').find(n => n.props.testID === 'entry-language-toggle');
   expect(languageRow().props.accessibilityHint).toContain(language.t('language.vi'));
   act(() =>
@@ -325,8 +331,9 @@ test('Settings persists language and links to dedicated appeals without an embed
     'en',
   );
   act(() => root.findAllByType('Pressable')
-    .find(node => node.props.accessibilityLabel === language.t('appeals.title')).props.onPress());
+    .find(node => node.props.accessibilityLabel === language.t('support.title')).props.onPress());
   expect(open).toHaveBeenCalledTimes(1);
+  expect(appealFallback).not.toHaveBeenCalled();
   expect(root.findByType(ScreenContainer).props.insetBackgroundColor).toBe(
     colors.surface,
   );
@@ -347,6 +354,45 @@ test('Profile and Safety use continuous white surfaces with one title and preser
   root = await render(Profile, { profile });
   expect(root.findByType(ScreenContainer).props.insetBackgroundColor).toBe(colors.surface);
   expect(text().filter(copy => copy === language.t('profile.title'))).toHaveLength(1);
+});
+
+test.each([
+  ['pending review', { loaded: true, caseStatus: 'PendingReview' }, 'support.pendingReview'],
+  ['warning', { loaded: true, caseStatus: 'Confirmed', confirmedCount: 1 }, 'support.warning'],
+  ['restriction', { loaded: true, chatRestricted: true, confirmedCount: 2 }, 'support.restricted'],
+  ['ban', null, 'support.accountBanned'],
+])('Safety & Support shows genuine %s status and keeps My Appeals reachable', async (_, moderation, statusKey) => {
+  const appeals = jest.fn();
+  const root = await render(SafetySupport, {
+    moderation,
+    accountBanned: statusKey === 'support.accountBanned',
+    onAppeals: appeals,
+  });
+  expect(root.findByProps({ testID: 'safety-moderation-status' })).toBeDefined();
+  expect(text()).toContain(language.t(statusKey));
+  const action = root.findAllByType('Pressable')
+    .find(node => node.props.accessibilityLabel === language.t('support.appeals'));
+  act(() => action.props.onPress());
+  expect(appeals).toHaveBeenCalledTimes(1);
+  await act(async () => { await language.setLanguage('en'); });
+  const englishKey = statusKey;
+  expect(text()).toContain(language.t(englishKey));
+});
+
+test('pending message review is not rendered as an appeal record or offered for appeal', async () => {
+  const submit = jest.fn();
+  const root = await render(Appeals, {
+    enforcement: { loaded: true, caseStatus: 'PendingReview', latestCaseId: 'case-fixture' },
+    loadAppeals: async () => [],
+    onSubmit: submit,
+  });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(root.findAllByType(AppTextInput)).toHaveLength(0);
+  expect(button('settings.appeal')).toBeUndefined();
+  expect(text()).not.toContain(language.t('appeals.review'));
+  expect(text()).not.toContain(language.t('appeals.reviewBody'));
+  expect(text()).toContain(language.t('support.emptyAppeals'));
+  expect(submit).not.toHaveBeenCalled();
 });
 
 test('Edit Profile previews a selected photo locally and submits it only with Save', async () => {
@@ -1016,8 +1062,8 @@ test('Reveal submits exactly the checked fields and shows only authorized values
   const consent = jest.fn();
   const details = {
     ...registeredAccess,
-    policyVersion: 'registered-profile-details-v3',
-    ownProfile: { displayName: 'My registered name', majorCode: 'CIT', birthYear: 2001 },
+    policyVersion: 'registered-profile-visual-v5',
+    ownProfile: { displayName: 'My registered name', majorCode: 'CIT', cohort: 'K23', birthYear: 2001, profilePhoto: 'data:image/jpeg;base64,/9j/' },
   };
   const props = { room, roomId: room.roomId, onConsent: consent, reducedMotion: true };
   const root = await render(Reveal, { ...props, access: details });
@@ -1026,12 +1072,13 @@ test('Reveal submits exactly the checked fields and shows only authorized values
   const borderBefore = restingStyle();
   act(() => button('reveal.reviewDetails').props.onPress());
   const checks = root.findAllByType('Pressable').filter(node => node.props.accessibilityRole === 'checkbox');
-  expect(checks).toHaveLength(3);
+  expect(checks).toHaveLength(4); // Three profile details plus the required acknowledgement.
+  expect(checks.map(node => node.props.accessibilityLabel).join(' ')).not.toContain('profile photo');
   expect(checks[0].props.accessibilityState.checked).toBe(false);
   act(() => checks.forEach(check => check.props.onPress()));
   act(() => button('reveal.confirm').props.onPress());
   expect(consent).toHaveBeenCalledWith(room.roomId, expect.objectContaining({
-    fields: ['displayName', 'majorCode', 'birthYear'],
+    fields: ['displayName', 'majorCode', 'cohort', 'birthYear'],
   }));
   await act(async () => tree.update(
     <LanguageProvider><Probe /><Reveal {...props} access={{
@@ -1048,14 +1095,18 @@ test('Reveal submits exactly the checked fields and shows only authorized values
   expect(JSON.stringify(text())).not.toContain('private@example.invalid');
 });
 
-test('v4 Reveal renders cohort and photo only when returned in the partner disclosure', async () => {
+test('v5 Reveal shows both current profile avatars only after mutual disclosure authorizes them', async () => {
   const photo = 'data:image/jpeg;base64,/9j/';
   const base = {
-    ...registeredAccess, revealStatus: 'confirmed', policyVersion: 'registered-profile-visual-v4',
+    ...registeredAccess, revealStatus: 'confirmed', policyVersion: 'registered-profile-visual-v5',
+    ownProfile: { displayName: 'My registered name', profilePhoto: photo },
     identity: { displayName: 'Partner name', cohort: 'K25', birthYear: 2001, profilePhoto: photo },
   };
   const props = { room, roomId: room.roomId, reducedMotion: true };
-  const root = await render(Reveal, { ...props, access: { ...base, disclosedFields: ['displayName'] } });
+  const root = await render(Reveal, { ...props, access: {
+    ...base, revealStatus: 'eligible', ownProfile: undefined, identity: undefined,
+    disclosedFields: ['displayName'],
+  } });
   expect(text()).not.toContain('K25');
   expect(root.findAllByType('Image')).toHaveLength(0);
   await act(async () => tree.update(
@@ -1065,5 +1116,5 @@ test('v4 Reveal renders cohort and photo only when returned in the partner discl
   ));
   expect(text()).toContain('K25');
   expect(text()).not.toContain(2001);
-  expect(root.findByType('Image').props.source.uri).toBe(photo);
+  expect(root.findAllByType('Image').map(node => node.props.source.uri)).toEqual([photo, photo]);
 });

@@ -92,8 +92,9 @@ public sealed class FirebaseSharingService(FirestoreDb db,FirebaseIdentityReveal
         return new{messageId=id,kind,version,active,expiresAt=V(m,"ShareExpiresAt",Timestamp.GetCurrentTimestamp()).ToDateTime(),latitude=active?V<double?>(m,"Latitude",null):null,longitude=active?V<double?>(m,"Longitude",null):null,accuracy=active?V<double?>(m,"Accuracy",null):null};},cancellationToken:ct);}
     internal async Task<(Stream File,string Mime)> Download(string roomId,string id,FirebaseBearerSession.Session session,CancellationToken ct){await Read(roomId,id,session,ct);var u=await Uploads.Document(id).GetSnapshotAsync(ct);if(V(u,"RoomId","")!=roomId||V(u,"Status","")!="Complete")throw new KeyNotFoundException();return(File.OpenRead(files.FilePath(id)),V(u,"Mime","application/octet-stream"));}
     private async Task Notify(string room,string id,long version,FirebaseBearerSession.Session s){using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(5));try{await connections.BroadcastAsync(room,new(s.Uid,s.AuthenticatedAt,s.ExpiresAt),(_,ids)=>hub.Clients.Clients(ids).SendAsync("SharingChanged",new{roomId=room,messageId=id,version},budget.Token),budget.Token).WaitAsync(budget.Token);}catch{/* REST fallback; never repeat a committed mutation. */}}
-    public async Task Cleanup(CancellationToken ct){
-        if(config["Sharing:Enabled"]!="true")return;Enabled();
+    public async Task<bool> Cleanup(CancellationToken ct){
+        if(config["Sharing:Enabled"]!="true")return false;Enabled();
+        var workAttempted = false;
         var expired=await Uploads.WhereLessThanOrEqualTo("ExpiresAt",Timestamp.GetCurrentTimestamp()).Limit(50).GetSnapshotAsync(ct);
         var dirty=await Uploads.WhereEqualTo("NeedsCleanup",true).Limit(50).GetSnapshotAsync(ct);
         foreach(var candidate in expired.Documents.Concat(dirty.Documents).DistinctBy(d=>d.Id)){
@@ -106,35 +107,57 @@ public sealed class FirebaseSharingService(FirestoreDb db,FirebaseIdentityReveal
                 tx.Update(d.Reference,new Dictionary<string,object>{["Status"]="Cleaning",["NeedsCleanup"]=true});return true;
             },cancellationToken:ct);
             if(!claimed)continue;
+            // Keep the short retry cadence if local deletion or the final state
+            // update fails. This changes scheduling only, never authorization.
+            workAttempted = true;
             try{files.Delete(candidate.Id);await candidate.Reference.UpdateAsync(new Dictionary<string,object>{["Status"]=candidate.ContainsField("ExpiresAt")&&candidate.GetValue<Timestamp>("ExpiresAt").ToDateTime()>DateTime.UtcNow&&V(candidate,"Status","")=="Failed"?"Failed":"Expired",["ExpiresAt"]=candidate.ContainsField("ExpiresAt")&&candidate.GetValue<Timestamp>("ExpiresAt").ToDateTime()>DateTime.UtcNow?(object)candidate.GetValue<Timestamp>("ExpiresAt"):FieldValue.Delete,["NeedsCleanup"]=false},cancellationToken:ct);}catch(IOException){/* Active cancelled stream: bounded next cleanup cycle, never publish it. */}
         }
         var locations=await Locations.WhereLessThanOrEqualTo("LeaseUntil",Timestamp.GetCurrentTimestamp()).Limit(50).GetSnapshotAsync(ct);
-        foreach(var d in locations.Documents)await db.RunTransactionAsync(async tx=>{var pointer=await tx.GetSnapshotAsync(d.Reference);if(!pointer.Exists||V(pointer,"LeaseUntil",Timestamp.GetCurrentTimestamp()).ToDateTime()>DateTime.UtcNow)return false;var reference=Room(V(pointer,"RoomId","")).Collection("messages").Document(d.Id);var m=await tx.GetSnapshotAsync(reference);if(m.Exists)tx.Update(reference,new Dictionary<string,object>{["LiveStopped"]=true,["Latitude"]=FieldValue.Delete,["Longitude"]=FieldValue.Delete,["Accuracy"]=FieldValue.Delete,["Version"]=V(m,"Version",0L)+1});tx.Delete(d.Reference);return true;},cancellationToken:ct);
+        foreach(var d in locations.Documents){var removed=await db.RunTransactionAsync(async tx=>{var pointer=await tx.GetSnapshotAsync(d.Reference);if(!pointer.Exists||V(pointer,"LeaseUntil",Timestamp.GetCurrentTimestamp()).ToDateTime()>DateTime.UtcNow)return false;var reference=Room(V(pointer,"RoomId","")).Collection("messages").Document(d.Id);var m=await tx.GetSnapshotAsync(reference);if(m.Exists)tx.Update(reference,new Dictionary<string,object>{["LiveStopped"]=true,["Latitude"]=FieldValue.Delete,["Longitude"]=FieldValue.Delete,["Accuracy"]=FieldValue.Delete,["Version"]=V(m,"Version",0L)+1});tx.Delete(d.Reference);return true;},cancellationToken:ct);workAttempted |= removed;}
+        return workAttempted;
     }
 
 }
 public sealed class SharingCleanupWorker(IServiceScopeFactory scopes, ILogger<SharingCleanupWorker> logger) : BackgroundService
 {
+    private readonly AdaptiveCleanupCadence cadence = new();
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
         try
         {
-            while (await timer.WaitForNextTickAsync(ct))
+            while (!ct.IsCancellationRequested)
             {
+                await Task.Delay(cadence.Delay, ct);
                 try
                 {
                     using var operation = FirestoreReadGuard.Enter("sharing cleanup");
                     using var scope = scopes.CreateScope();
-                    await scope.ServiceProvider.GetRequiredService<FirebaseSharingService>().Cleanup(ct);
+                    cadence.RecordSuccess(await scope.ServiceProvider.GetRequiredService<FirebaseSharingService>().Cleanup(ct));
                 }
-                catch (FirestoreQuotaException) { /* Guard logs the cooldown. */ }
+                catch (FirestoreQuotaException) { cadence.RecordFailure(); /* Guard logs the cooldown. */ }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 {
+                    cadence.RecordFailure();
                     logger.LogWarning("Sharing cleanup cycle unavailable.");
                 }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
+}
+
+internal sealed class AdaptiveCleanupCadence
+{
+    public const int MinimumMinutes = 1;
+    public const int MaximumMinutes = 5;
+    private int currentMinutes = MinimumMinutes;
+
+    public TimeSpan Delay => TimeSpan.FromMinutes(currentMinutes);
+
+    public void RecordSuccess(bool workAttempted) => currentMinutes = workAttempted
+        ? MinimumMinutes
+        : Math.Min(MaximumMinutes, currentMinutes + 1);
+
+    public void RecordFailure() => currentMinutes = MinimumMinutes;
 }

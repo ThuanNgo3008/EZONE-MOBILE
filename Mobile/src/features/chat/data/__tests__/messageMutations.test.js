@@ -261,6 +261,20 @@ test('reconnect refreshes loaded old history beyond the latest page while rooms 
   );
   watch.release();
 });
+test('room recovery does not refetch message documents already reconciled in the latest page', async () => {
+  const { h } = await setup();
+  const watch = h.connection.watchRoom('room-a');
+  await h.connection.start();
+  await watch.ready;
+  const duplicateMessageReads = h.fetchImpl.mock.calls.filter(([url, request]) =>
+    request.method === 'GET' &&
+    url.includes('/firebase-chat-messages/room-a/message-a'),
+  );
+  expect(duplicateMessageReads).toHaveLength(0);
+  expect(h.store.getSnapshot().transcripts['room-a'].messages.map(x => x.messageId))
+    .toContain('message-a');
+  watch.release();
+});
 test('message projection scrubs recalled content and private internal metadata, rejecting invalid revisions', () => {
   expect(
     parseChatMessage(

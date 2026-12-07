@@ -5,27 +5,33 @@ namespace WebChatEIU.Hubs;
 
 public sealed record CallSignal(string CallId, string RoomId, string Kind, string Event, string? Payload = null);
 
-// In-memory foreground calling, matching the Chat hub's single-instance deployment boundary.
+// Short-lived, single-instance invitation/session registry. A process restart invalidates invites;
+// clients must never infer acceptance from an FCM notification.
 public sealed class FirebaseCallSignaling(
     FirebaseChatConnections connections, IServiceScopeFactory scopes, IHubContext<FirebaseChatHub> hub,
-    IConfiguration configuration, ILogger<FirebaseCallSignaling> logger) : BackgroundService
+    FirebaseChatPush push, IConfiguration configuration, ILogger<FirebaseCallSignaling> logger) : BackgroundService
 {
     private sealed class Call(string room, string kind, FirebaseChatConnections.Connection caller,
-        FirebaseChatConnections.Connection recipient)
+        string recipientUid, FirebaseChatConnections.Connection? recipient)
     {
         public string Id { get; } = Guid.NewGuid().ToString("N");
         public string Room { get; } = room;
         public string Kind { get; } = kind;
         public FirebaseChatConnections.Connection Caller { get; } = caller;
-        public FirebaseChatConnections.Connection Recipient { get; } = recipient;
+        public string RecipientUid { get; } = recipientUid;
+        public FirebaseChatConnections.Connection? Recipient { get; set; } = recipient;
+        public DateTime ExpiresAt { get; } = DateTime.UtcNow.AddSeconds(30);
         public DateTime Until { get; set; } = DateTime.UtcNow.AddSeconds(30);
         public DateTime CallerUntil { get; set; }
         public DateTime RecipientUntil { get; set; }
-        public bool Accepted { get; set; }
+        public string Status { get; set; } = "Ringing";
+        public bool Accepted => Status is "Accepted" or "Connected";
         public bool Offered { get; set; }
         public bool Answered { get; set; }
         public bool CallerConnected { get; set; }
         public bool RecipientConnected { get; set; }
+        public bool PushSent { get; set; }
+        public bool PushDispatching { get; set; }
         public int CandidateCount { get; set; }
     }
 
@@ -49,6 +55,7 @@ public sealed class FirebaseCallSignaling(
     internal async Task<CallSignal> StartAsync(string id, string roomId, string kind, CancellationToken ct)
     {
         if (!Enabled || kind is not ("voice" or "video") || !ValidId(roomId)) throw Denied();
+        using var readOperation = FirestoreReadGuard.Enter("SignalR StartCall authorization");
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(8));
         var token = budget.Token;
@@ -62,30 +69,101 @@ public sealed class FirebaseCallSignaling(
         FirebaseChatConnections.Connection? recipient;
         lock (sync)
             recipient = listeners.Values.LastOrDefault(socket => socket.Uid == peer && connections.IsAuthorized(socket));
-        if (recipient is null) throw new HubException("call_unavailable");
-        await connections.AuthorizeAsync(recipient.Id, token);
+        if (recipient is not null)
+        {
+            try { await connections.AuthorizeAsync(recipient.Id, token); }
+            catch { recipient = null; }
+        }
 
         Call call;
-        Task invitation;
+        Task? directInvitation = null;
         lock (sync)
         {
-            if (!listeners.ContainsKey(id) || !listeners.ContainsKey(recipient.Id) ||
-                !connections.IsAuthorized(caller) || !connections.IsAuthorized(recipient)) throw Denied();
-            if (calls.Count >= 256 || calls.Values.Any(value => value.Room == roomId ||
-                value.Caller.Uid == caller.Uid || value.Recipient.Uid == caller.Uid ||
-                value.Caller.Uid == peer || value.Recipient.Uid == peer)) throw new HubException("call_busy");
-            call = new(roomId, kind, caller, recipient);
+            if (!listeners.ContainsKey(id) || !connections.IsAuthorized(caller)) throw Denied();
+            // A recipient can leave the foreground between listener lookup and
+            // invitation creation. Keep the server-owned call and use its FCM
+            // fallback instead of failing this narrow race as call_unavailable.
+            if (recipient is not null && (!listeners.ContainsKey(recipient.Id) || !connections.IsAuthorized(recipient)))
+                recipient = null;
+            if (calls.Count >= 256 || calls.Values.Any(value => (value.Status is "Ringing" or "Accepted" or "Connected") &&
+                (value.Room == roomId || value.Caller.Uid == caller.Uid || value.RecipientUid == caller.Uid ||
+                 value.Caller.Uid == peer || value.RecipientUid == peer))) throw new HubException("call_busy");
+            call = new(roomId, kind, caller, peer, recipient);
             calls.Add(call.Id, call);
-            invitation = Send(recipient.Id, call, "incoming");
+            if (recipient is not null) directInvitation = Send(recipient.Id, call, "incoming");
         }
-        try { await invitation; }
-        catch { await EndIfCurrentAsync(call, "unavailable"); throw Denied(); }
+
+        try
+        {
+            if (directInvitation is not null) await directInvitation;
+            else
+            {
+                var sent = await push.NotifyCallInvitationAsync(peer, call.Id, call.ExpiresAt, token);
+                bool stillCurrent;
+                lock (sync)
+                {
+                    stillCurrent = IsCurrent(call) && call.Status == "Ringing" && !Expired(call, DateTime.UtcNow);
+                    if (stillCurrent) call.PushSent = sent;
+                }
+                if (!stillCurrent && sent)
+                    await push.NotifyCallCancellationAsync(peer, call.Id, token);
+                if (!stillCurrent) throw Denied();
+                if (!sent) throw Denied();
+            }
+        }
+        catch
+        {
+            await EndIfCurrentAsync(call, "unavailable");
+            throw Denied();
+        }
         return View(call, "outgoing");
+    }
+
+    internal async Task<CallSignal> ResumeAsync(string id, string callId, CancellationToken ct)
+    {
+        if (!Enabled || !Guid.TryParseExact(callId, "N", out _)) throw Denied();
+        using var readOperation = FirestoreReadGuard.Enter("SignalR ResumeCall authorization");
+        Call call;
+        lock (sync)
+        {
+            if (!calls.TryGetValue(callId, out call!) || call.Status != "Ringing" || call.Until <= DateTime.UtcNow)
+                throw Denied();
+        }
+
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(8));
+        var token = budget.Token;
+        FirebaseChatConnections.Connection recipient;
+        try { recipient = await connections.AuthorizeAsync(id, token); }
+        catch { throw Denied(); }
+        if (recipient.Uid != call.RecipientUid) throw Denied();
+        try
+        {
+            await connections.AuthorizeAsync(call.Caller.Id, token);
+            await RequireRevealAsync(call.Room, recipient, call.Caller.Uid, token);
+        }
+        catch
+        {
+            await EndIfCurrentAsync(call, "unavailable");
+            throw Denied();
+        }
+
+        lock (sync)
+        {
+            if (!IsCurrent(call) || call.Status != "Ringing" || call.Until <= DateTime.UtcNow ||
+                !listeners.TryGetValue(id, out var listening) || listening != recipient ||
+                !connections.IsAuthorized(recipient) || !connections.IsAuthorized(call.Caller) ||
+                !listeners.ContainsKey(call.Caller.Id) ||
+                call.Recipient is not null && call.Recipient.Id != id) throw Denied();
+            call.Recipient = recipient;
+            return View(call, "incoming");
+        }
     }
 
     internal async Task UpdateAsync(string id, string callId, string action, string? payload, CancellationToken ct)
     {
         if (!Enabled || !Guid.TryParseExact(callId, "N", out _) || !ValidPayload(action, payload)) throw Denied();
+        using var readOperation = FirestoreReadGuard.Enter($"SignalR UpdateCall {action} authorization");
         Call call;
         lock (sync)
         {
@@ -94,10 +172,11 @@ public sealed class FirebaseCallSignaling(
                 if (action == "end") return;
                 throw Denied();
             }
-            if (id != existing.Caller.Id && id != existing.Recipient.Id) throw Denied();
+            if (id != existing.Caller.Id && id != existing.Recipient?.Id) throw Denied();
             call = existing;
         }
         if (action == "end") { await EndIfCurrentAsync(call, "ended"); return; }
+        if (call.Recipient is null) throw Denied();
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(8));
@@ -122,6 +201,7 @@ public sealed class FirebaseCallSignaling(
         }
 
         Task delivery;
+        var clearOtherDeviceNotifications = false;
         lock (sync)
         {
             var now = DateTime.UtcNow;
@@ -129,13 +209,16 @@ public sealed class FirebaseCallSignaling(
             switch (action)
             {
                 case "reject" when !fromCaller && !call.Accepted:
+                    call.Status = "Declined";
                     calls.Remove(call.Id);
+                    clearOtherDeviceNotifications = call.PushSent;
                     delivery = Both(call, "declined");
                     break;
-                case "accept" when !fromCaller && !call.Accepted:
-                    call.Accepted = true;
+                case "accept" when !fromCaller && call.Status == "Ringing":
+                    call.Status = "Accepted";
                     call.Until = now.AddSeconds(40);
                     call.CallerUntil = call.RecipientUntil = now.AddSeconds(25);
+                    clearOtherDeviceNotifications = call.PushSent;
                     delivery = Both(call, "accepted");
                     break;
                 case "offer" when fromCaller && call.Accepted && !call.Offered:
@@ -159,24 +242,79 @@ public sealed class FirebaseCallSignaling(
                     if (fromCaller) call.CallerConnected = true;
                     else call.RecipientConnected = true;
                     if (wasConnected || !call.CallerConnected || !call.RecipientConnected) return;
+                    call.Status = "Connected";
                     call.Until = now.AddHours(1);
+                    call.CallerUntil = call.RecipientUntil = now.AddSeconds(60);
                     delivery = Both(call, "connected");
                     break;
                 default: throw Denied();
             }
         }
         await delivery;
+        if (clearOtherDeviceNotifications)
+        {
+            try
+            {
+                using var pushBudget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await push.NotifyCallCancellationAsync(call.RecipientUid, call.Id, pushBudget.Token);
+            }
+            catch { logger.LogDebug("Call notification cleanup was unavailable."); }
+        }
     }
 
     internal async Task DisconnectAsync(string socketId)
     {
-        Call[] active;
+        Call[] ending;
+        Call[] pushPending;
         lock (sync)
         {
             listeners.Remove(socketId);
-            active = calls.Values.Where(call => call.Caller.Id == socketId || call.Recipient.Id == socketId).ToArray();
+            ending = [];
+            pushPending = [];
+            foreach (var call in calls.Values.ToArray())
+            {
+                if (call.Caller.Id == socketId) ending = [.. ending, call];
+                else if (call.Recipient?.Id == socketId)
+                {
+                    if (call.Accepted) ending = [.. ending, call];
+                    else
+                    {
+                        call.Recipient = null;
+                        if (!call.PushSent && !call.PushDispatching)
+                        {
+                            call.PushDispatching = true;
+                            pushPending = [.. pushPending, call];
+                        }
+                    }
+                }
+            }
         }
-        foreach (var call in active) await EndIfCurrentAsync(call, "disconnected");
+        foreach (var call in ending) await EndIfCurrentAsync(call, "disconnected");
+        foreach (var call in pushPending)
+        {
+            try
+            {
+                using var pushBudget = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                var sent = await push.NotifyCallInvitationAsync(call.RecipientUid, call.Id, call.ExpiresAt, pushBudget.Token);
+                bool stillCurrent;
+                lock (sync)
+                {
+                    stillCurrent = IsCurrent(call);
+                    if (stillCurrent) { call.PushSent = sent; call.PushDispatching = false; }
+                }
+                if (!stillCurrent && sent)
+                {
+                    using var cancelBudget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await push.NotifyCallCancellationAsync(call.RecipientUid, call.Id, cancelBudget.Token);
+                }
+                if (!sent) await EndIfCurrentAsync(call, "unavailable");
+            }
+            catch
+            {
+                lock (sync) if (IsCurrent(call)) call.PushDispatching = false;
+                await EndIfCurrentAsync(call, "unavailable");
+            }
+        }
     }
 
     private async Task RequireRevealAsync(string room, FirebaseChatConnections.Connection socket, string peer, CancellationToken ct)
@@ -204,7 +342,7 @@ public sealed class FirebaseCallSignaling(
             {
                 foreach (var id in listeners.Keys.Where(id => !connections.IsAuthorized(listeners[id])).ToArray()) listeners.Remove(id);
                 expired = calls.Values.Where(call => Expired(call, DateTime.UtcNow) ||
-                    !connections.IsAuthorized(call.Caller) || !connections.IsAuthorized(call.Recipient)).ToArray();
+                    !connections.IsAuthorized(call.Caller) || call.Recipient is not null && !connections.IsAuthorized(call.Recipient)).ToArray();
             }
             foreach (var call in expired) await EndIfCurrentAsync(call, "timeout");
         }
@@ -213,14 +351,26 @@ public sealed class FirebaseCallSignaling(
     private async Task EndIfCurrentAsync(Call call, string reason)
     {
         Task delivery;
+        bool cancelPush;
         lock (sync)
         {
             if (!IsCurrent(call)) return;
+            call.Status = reason;
             calls.Remove(call.Id);
             delivery = Both(call, reason);
+            cancelPush = call.PushSent;
         }
         try { await delivery; }
         catch { logger.LogDebug("Call termination notification was not delivered."); }
+        if (cancelPush)
+        {
+            try
+            {
+                using var pushBudget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await push.NotifyCallCancellationAsync(call.RecipientUid, call.Id, pushBudget.Token);
+            }
+            catch { logger.LogDebug("Call notification cleanup was unavailable."); }
+        }
     }
 
     private bool IsCurrent(Call call) => calls.TryGetValue(call.Id, out var value) && ReferenceEquals(value, call);
@@ -238,6 +388,9 @@ public sealed class FirebaseCallSignaling(
     private static CallSignal View(Call call, string action, string? payload = null) => new(call.Id, call.Room, call.Kind, action, payload);
     private Task Send(string id, Call call, string action, string? payload = null) =>
         hub.Clients.Client(id).SendAsync("CallSignal", View(call, action, payload));
-    private Task Both(Call call, string action) => hub.Clients.Clients([call.Caller.Id, call.Recipient.Id])
-        .SendAsync("CallSignal", View(call, action));
+    private Task Both(Call call, string action)
+    {
+        var targets = new[] { call.Caller.Id, call.Recipient?.Id }.Where(id => id is not null).Cast<string>().Distinct().ToArray();
+        return targets.Length == 0 ? Task.CompletedTask : hub.Clients.Clients(targets).SendAsync("CallSignal", View(call, action));
+    }
 }

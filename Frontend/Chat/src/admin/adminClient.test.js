@@ -4,7 +4,7 @@ import { createAdminClient, adminConfiguration } from "./adminClient.js";
 import { catalog } from "./copy.js";
 const config = {
   local: false,
-  api: "https://backend.invalid/api",
+  api: "https://backend.invalid",
   key: "fixture",
   auth: "https://auth.invalid/sign-in",
   refresh: "https://auth.invalid/refresh",
@@ -185,7 +185,7 @@ test("Vietnamese and English Admin catalogs have exact key parity", () =>
   await h.client.login("a","b");
   await assert.rejects(h.client.evidence("cases","case-one",""), {code:"invalid"});
   await h.client.evidence("cases","case-one","Assess flagged content");
-  assert.equal(h.calls[2][0],config.api+"/firebase-admin/moderation/cases/case-one/evidence-access");
+  assert.equal(h.calls[2][0],config.api+"/api/firebase-admin/moderation/cases/case-one/evidence-access");
   assert.equal(h.calls[2][1].method,"POST");
   assert.deepEqual(JSON.parse(h.calls[2][1].body),{purpose:"Assess flagged content",additionalContext:false});
   assert.equal(h.client.userCases,undefined); assert.equal(h.client.userSummary,undefined);

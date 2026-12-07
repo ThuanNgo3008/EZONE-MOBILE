@@ -50,6 +50,7 @@ jest.mock('react-native-svg', () => ({
 }));
 jest.mock('react-native', () => {
   const R = require('react');
+  const appStateListeners = new Set();
   return {
     useWindowDimensions: () => ({ width: 360, height: 800, fontScale: 1 }),
     AccessibilityInfo: {
@@ -59,7 +60,17 @@ jest.mock('react-native', () => {
     },
     Animated: { View: 'AnimatedView', Value: class { setValue() {} interpolate() { return 0; } } },
     findNodeHandle: () => 1,
-    AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+    AppState: {
+      currentState: 'active',
+      addEventListener: (_, listener) => {
+        appStateListeners.add(listener);
+        return { remove: () => appStateListeners.delete(listener) };
+      },
+      emit(next) {
+        this.currentState = next;
+        [...appStateListeners].forEach(listener => listener(next));
+      },
+    },
     Keyboard: { dismiss: jest.fn() },
     Image: 'Image',
     Text: 'Text',
@@ -235,6 +246,7 @@ test('banned login is support-only, bilingual, preserves appeal draft and expose
 });
 beforeEach(() => {
   global.__DEV__ = true;
+  AppState.currentState = 'active';
   jest.useFakeTimers();
   jest.setSystemTime(1000000);
 });
@@ -249,8 +261,8 @@ function sendingServer(h, response) {
       ? response(request)
       : undefined;
 }
-const confirmation = content => ({
-  messageId: 'authoritative-send',
+const confirmation = (content, messageId = 'authoritative-send') => ({
+  messageId,
   senderRole: 'User1',
   content,
   createdAt: '2026-11-01T10:05:00Z',
@@ -263,7 +275,8 @@ async function writeDraft(value) {
 test('opt-in composer confirms real DTO, clears only the confirmed draft and deduplicates SignalR reconciliation', async () => {
   const h = await signed({ enableSending: true });
   sendingServer(h, request => {
-    const message = confirmation(JSON.parse(request.body).content);
+    const body = JSON.parse(request.body);
+    const message = confirmation(body.content.trim(), body.idempotencyKey);
     h.server.messages.set('room-a', [message]);
     return http(200, message);
   });
@@ -288,7 +301,11 @@ test('opt-in composer confirms real DTO, clears only the confirmed draft and ded
   expect(tree.root.findByType(AppTextInput).props.value).toBe('');
   expect(
     screen(Chat).props.messages.filter(
-      m => m.messageId === 'authoritative-send',
+      m => m.messageId === JSON.parse(
+        h.fetchImpl.mock.calls.find(
+          ([url, request]) => url.endsWith('/firebase-chat-messages') && request.method === 'POST',
+        )[1].body,
+      ).idempotencyKey,
     ),
   ).toHaveLength(1);
   await act(async () => {
@@ -300,7 +317,11 @@ test('opt-in composer confirms real DTO, clears only the confirmed draft and ded
   });
   expect(
     screen(Chat).props.messages.filter(
-      m => m.messageId === 'authoritative-send',
+      m => m.messageId === JSON.parse(
+        h.fetchImpl.mock.calls.find(
+          ([url, request]) => url.endsWith('/firebase-chat-messages') && request.method === 'POST',
+        )[1].body,
+      ).idempotencyKey,
     ),
   ).toHaveLength(1);
   expect(h.connections).toHaveLength(1);
@@ -335,14 +356,95 @@ test.each([400, 503])(
       language.t(status === 503 ? 'chat.sendUncertain' : 'chat.sendError'),
     );
     if (status === 503) {
+      const idempotencyKey = JSON.parse(
+        h.fetchImpl.mock.calls.find(
+          ([url, request]) =>
+            url.endsWith('/firebase-chat-messages') && request.method === 'POST',
+        )[1].body,
+      ).idempotencyKey;
+      h.server.override = (url, request) =>
+        request.method === 'GET' &&
+        url.endsWith(`/firebase-chat-messages/room-a/${idempotencyKey}`)
+          ? http(200, confirmation('Bản nháp riêng', idempotencyKey))
+          : undefined;
       await act(async () => {
-        screen(Chat).props.onReviewSend();
+        const recovery = tree.root
+          .findAllByType(AppButton)
+          .find(x => x.props.title === language.t('chat.reviewRecent'));
+        recovery.props.onPress();
         await ticks();
       });
-      expect(sendButton().props.disabled).toBe(true);
+      expect(tree.root.findByType(AppTextInput).props.value).toBe('');
+      expect(screen(Chat).props.sendBlocked).toBe(false);
+      await writeDraft('A second message');
+      expect(sendButton().props.disabled).toBe(false);
+      expect(
+        screen(Chat).props.messages.filter(m => m.messageId === idempotencyKey),
+      ).toHaveLength(1);
     }
   },
 );
+test('failed delivery-status check keeps the draft and keeps Send paused', async () => {
+  const h = await signed({ enableSending: true });
+  sendingServer(h, () => http(503));
+  await mount(h, <AnonymousChatContainer roomId="room-a" />);
+  await act(async () => { await h.connection.flush(); });
+  await writeDraft('Giữ lại bản nháp');
+  await act(async () => { await sendButton().props.onPress(); });
+  const idempotencyKey = JSON.parse(
+    h.fetchImpl.mock.calls.find(
+      ([url, request]) => url.endsWith('/firebase-chat-messages') && request.method === 'POST',
+    )[1].body,
+  ).idempotencyKey;
+  h.server.override = (url, request) => {
+    if (request.method === 'GET' && url.endsWith(`/firebase-chat-messages/room-a/${idempotencyKey}`))
+      throw new Error('Backend unavailable');
+    return undefined;
+  };
+  await act(async () => {
+    tree.root.findAllByType(AppButton)
+      .find(x => x.props.title === language.t('chat.reviewRecent'))
+      .props.onPress();
+    await ticks();
+  });
+  expect(tree.root.findByType(AppTextInput).props.value).toBe('Giữ lại bản nháp');
+  expect(screen(Chat).props.sendBlocked).toBe(true);
+  expect(sendButton().props.disabled).toBe(true);
+  expect(h.fetchImpl.mock.calls.filter(
+    ([url, request]) => url.endsWith('/firebase-chat-messages') && request.method === 'POST',
+  )).toHaveLength(1);
+});
+test('successful recovery does not clear a newer draft typed after the uncertain send', async () => {
+  const h = await signed({ enableSending: true });
+  sendingServer(h, () => http(503));
+  await mount(h, <AnonymousChatContainer roomId="room-a" />);
+  await act(async () => { await h.connection.flush(); });
+  await writeDraft('Original pending message');
+  await act(async () => { await sendButton().props.onPress(); });
+  const idempotencyKey = JSON.parse(
+    h.fetchImpl.mock.calls.find(
+      ([url, request]) => url.endsWith('/firebase-chat-messages') && request.method === 'POST',
+    )[1].body,
+  ).idempotencyKey;
+  await writeDraft('A newer draft');
+  h.server.override = (url, request) =>
+    request.method === 'GET' && url.endsWith(`/firebase-chat-messages/room-a/${idempotencyKey}`)
+      ? http(200, confirmation('Original pending message', idempotencyKey))
+      : undefined;
+  await act(async () => {
+    tree.root.findAllByType(AppButton)
+      .find(x => x.props.title === language.t('chat.reviewRecent'))
+      .props.onPress();
+    await ticks();
+  });
+  expect(tree.root.findByType(AppTextInput).props.value).toBe('A newer draft');
+  expect(screen(Chat).props.sendBlocked).toBe(false);
+  expect(sendButton().props.disabled).toBe(false);
+  expect(screen(Chat).props.messages.some(message => message.messageId === idempotencyKey)).toBe(true);
+  expect(h.fetchImpl.mock.calls.filter(
+    ([url, request]) => url.endsWith('/firebase-chat-messages') && request.method === 'POST',
+  )).toHaveLength(1);
+});
 test('moderation hold retains bilingual draft, exposes safety access and renders only confirmed warning/restriction state', async () => {
   const h = await signed({ enableSending: true, enableModeration: true });
   const safety = jest.fn();
@@ -464,7 +566,12 @@ test('room departure suppresses late clearing, keeps drafts isolated and blocks 
   expect(sendButton().props.disabled).toBe(true);
   await update(h, <AnonymousChatContainer roomId="room-b" />);
   await writeDraft('draft B');
-  gate.resolve(http(200, confirmation('draft A')));
+  const idempotencyKey = JSON.parse(
+    h.fetchImpl.mock.calls.find(
+      ([url, request]) => url.endsWith('/firebase-chat-messages') && request.method === 'POST',
+    )[1].body,
+  ).idempotencyKey;
+  gate.resolve(http(200, confirmation('draft A', idempotencyKey)));
   await act(async () => {
     await sending;
   });
@@ -473,7 +580,7 @@ test('room departure suppresses late clearing, keeps drafts isolated and blocks 
   await update(h, <AnonymousChatContainer roomId="room-a" />);
   expect(tree.root.findByType(AppTextInput).props.value).toBe('draft A');
   expect(
-    screen(Chat).props.messages.some(m => m.messageId === 'authoritative-send'),
+    screen(Chat).props.messages.some(m => m.messageId === idempotencyKey),
   ).toBe(true);
 });
 test.each(['logout', 'switch'])(
@@ -755,6 +862,32 @@ afterEach(async () => {
   jest.useRealTimers();
 });
 
+test('ChatUIProvider scopes automatic connection recovery to foreground lifecycle', async () => {
+  const foreground = jest.fn();
+  const inertPort = { subscribe: () => () => {} };
+  const integration = {
+    session: inertPort,
+    store: inertPort,
+    connection: {
+      ...inertPort,
+      setForeground: foreground,
+      stop: async () => {},
+    },
+  };
+  await act(async () => {
+    tree = Renderer.create(
+      <LanguageProvider>
+        <ChatUIProvider integration={integration}><></></ChatUIProvider>
+      </LanguageProvider>,
+    );
+  });
+  expect(foreground).toHaveBeenLastCalledWith(true);
+  await act(async () => AppState.emit('background'));
+  expect(foreground).toHaveBeenLastCalledWith(false);
+  await act(async () => AppState.emit('active'));
+  expect(foreground).toHaveBeenLastCalledWith(true);
+});
+
 test('signed-out UI neither loads rooms nor creates a connection', async () => {
   const h = setup();
   await mount(h, <ChatRoomListContainer />);
@@ -778,6 +911,69 @@ test('room list renders independent same-animal rooms and routes the authoritati
   await act(async () => screen(List).props.onOpenRoom('room-b'));
   expect(open).toHaveBeenCalledWith('room-b');
   expect(h.connections).toHaveLength(0);
+});
+test('revealed conversation avatars refresh on app foreground while anonymous rooms stay animal-only', async () => {
+  const h = await signed({ enableReveal: true });
+  const photos = {
+    'room-a': 'data:image/jpeg;base64,AAAA',
+    'room-b': 'data:image/jpeg;base64,AAAB',
+  };
+  const reads = { 'room-a': 0, 'room-b': 0 };
+  const onAppState = [];
+  const appStateSpy = jest.spyOn(AppState, 'addEventListener').mockImplementation((event, listener) => {
+    if (event === 'change') onAppState.push(listener);
+    return { remove: jest.fn() };
+  });
+  h.server.override = url => {
+    if (url.includes('/firebase-chat-rooms?'))
+      return http(200, {
+        rooms: [
+          { ...roomDto('room-a'), revealAvailable: true },
+          { ...roomDto('room-b'), revealAvailable: true },
+          { ...roomDto('room-anonymous'), revealAvailable: false },
+        ],
+        nextCursor: null,
+      });
+    const reveal = url.match(/\/firebase-chat-rooms\/([^/]+)\/reveal$/);
+    if (reveal) {
+      const roomId = decodeURIComponent(reveal[1]);
+      if (Object.hasOwn(reads, roomId)) reads[roomId] += 1;
+      return http(200, {
+        roomId,
+        status: 'Revealed',
+        epoch: 1,
+        revision: 2,
+        ownConsented: true,
+        partnerConsented: true,
+        policyVersion: 'registered-profile-visual-v5',
+        disclosedFields: ['displayName', 'profilePhoto'],
+        partnerProfile: { displayName: `Partner ${roomId}`, profilePhoto: photos[roomId] },
+      });
+    }
+    return null;
+  };
+
+  try {
+    await mount(h, <ChatRoomListContainer />);
+    expect(reads).toEqual({ 'room-a': 1, 'room-b': 1 });
+    expect(screen(List).props.reveals['room-a'].value.partnerProfile.profilePhoto).toBe(photos['room-a']);
+    expect(screen(List).props.reveals['room-anonymous']).toBeUndefined();
+
+    photos['room-a'] = 'data:image/jpeg;base64,AAAC';
+    photos['room-b'] = 'data:image/jpeg;base64,AAAD';
+    await act(async () => {
+      onAppState.forEach(listener => listener('background'));
+      onAppState.forEach(listener => listener('active'));
+      await ticks();
+    });
+    expect(reads).toEqual({ 'room-a': 2, 'room-b': 2 });
+    expect(screen(List).props.reveals['room-a'].value.partnerProfile.profilePhoto).toBe(photos['room-a']);
+    expect(screen(List).props.reveals['room-b'].value.partnerProfile.profilePhoto).toBe(photos['room-b']);
+    expect(screen(List).props.rooms.find(room => room.roomId === 'room-anonymous'))
+      .not.toHaveProperty('profilePhoto');
+  } finally {
+    appStateSpy.mockRestore();
+  }
 });
 test('initial loading state resolves without fake data', async () => {
   const h = await signed();
@@ -1191,6 +1387,36 @@ test('transport startup failure falls back to authorized REST messages with disa
   expect(screen(Chat).props.onSend).toBeUndefined();
 });
 
+test('active Chat automatically reconnects, restores the room and clears the paused notice', async () => {
+  const h = await signed();
+  await mount(h, <AnonymousChatContainer roomId="room-a" />);
+  await act(async () => {
+    await h.connection.flush();
+    await ticks();
+  });
+  expect(screen(Chat).props.connectionStatus).toBe('connected');
+  h.server.messages.set('room-a', [messageDto('arrived-while-offline')]);
+  await act(async () => {
+    h.connections[0].lifecycle.close(new Error('temporary connection loss'));
+    await ticks();
+    await h.connection.flush();
+  });
+  expect(screen(Chat).props.realtimeInterrupted).toBe(true);
+
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(1000);
+    await h.connection.flush();
+    await ticks();
+  });
+  expect(h.connections).toHaveLength(2);
+  expect(screen(Chat).props.connectionStatus).toBe('connected');
+  expect(screen(Chat).props.realtimeInterrupted).toBe(false);
+  expect(screen(Chat).props.messages.map(message => message.messageId)).toContain(
+    'arrived-while-offline',
+  );
+  expect(h.connections[1].invoke).toHaveBeenCalledWith('JoinRoom', 'room-a');
+});
+
 test('authorized Revealed Chat can submit a safe draft over REST while realtime is interrupted', async () => {
   const send = jest.fn(async () => ({ accepted: true, outcome: 'confirmed' }));
   const room = detailDto();
@@ -1205,6 +1431,42 @@ test('authorized Revealed Chat can submit a safe draft over REST while realtime 
   expect(text()).toContain(language.t('chat.realtimeInterrupted'));
   await act(async () => { await button.props.onPress(); });
   expect(send).toHaveBeenCalledWith('Safe message');
+});
+test('Revealed Chat recovery action clears only a store-confirmed matching draft', async () => {
+  const room = detailDto();
+  const access = {
+    roomId: room.roomId,
+    membership: 'authorized',
+    revealStatus: 'confirmed',
+    disclosedFields: ['displayName'],
+    policyVersion: 'room-display-name-v1',
+    identity: { displayName: 'Allowed Alias' },
+    capabilities: { textChat: true },
+  };
+  const onDraftChange = jest.fn();
+  const onReviewSend = jest.fn(async () => ({
+    accepted: true,
+    outcome: 'confirmed',
+    clearDraft: true,
+  }));
+  await mount(setup(), <RevealedChat
+    roomId={room.roomId}
+    room={room}
+    access={access}
+    draftValue="Saved draft"
+    onDraftChange={onDraftChange}
+    sendBlocked
+    onReviewSend={onReviewSend}
+  />);
+  const recovery = tree.root.findAllByType(AppButton)
+    .find(button => button.props.title === language.t('chat.reviewRecent'));
+  expect(recovery).toBeDefined();
+  await act(async () => {
+    recovery.props.onPress();
+    await ticks();
+  });
+  expect(onReviewSend).toHaveBeenCalledTimes(1);
+  expect(onDraftChange).toHaveBeenCalledWith('', 'Saved draft');
 });
 test('old room callback is ignored after switching the selected room', async () => {
   const h = await signed();
@@ -1474,12 +1736,16 @@ function SharingSurface({
   messages = [],
   restricted = false,
   sharingEnabled,
+  connectionStatus = 'disconnected',
+  realtimeInterrupted = connectionStatus !== 'connected',
 }) {
   const state = {
     integration: h,
     scope: h.session.getSnapshot().accountKey,
     room: { ...detailDto('room-a'), sharingEnabled },
     messages,
+    connectionStatus,
+    realtimeInterrupted,
     reveal: { value: { status: 'Revealed' } },
     moderation: { chatRestricted: restricted },
   };
@@ -1509,7 +1775,7 @@ test('failed image thumbnails do not retry on Chat publications and disabled sha
     await ticks();
   });
   expect(io.transfer).toHaveBeenCalledTimes(1);
-  for (let update = 0; update < 4; update++) {
+  for (let iteration = 0; iteration < 4; iteration++) {
     await act(async () => {
       tree.update(surface(h, <SharingSurface h={h} sharingEnabled messages={messages()} />));
       await ticks();
@@ -1838,6 +2104,25 @@ test('closing a location preview discards a pending poll result', async () => {
   expect(text()).not.toContain('10, 106');
 });
 
+test('Live Location uses SignalR updates while connected and retains bounded REST fallback after disconnect', async () => {
+  const io = { clear: jest.fn(), release: jest.fn() };
+  const h = await signed({ sharingIO: io });
+  const { id, requests } = sharingFake(h);
+  const message = { messageId: id, kind: 'LiveLocation', version: 0 };
+  await mount(h, <SharingSurface h={h} messages={[message]} connectionStatus="connected" />);
+  await act(async () => { await ticks(); });
+  expect(requests.filter(request => request.path === id)).toHaveLength(1);
+  await act(async () => { await jest.advanceTimersByTimeAsync(30000); await ticks(); });
+  expect(requests.filter(request => request.path === id)).toHaveLength(1);
+
+  await update(h, <SharingSurface h={h} messages={[{ ...message, version: 1 }]} connectionStatus="connected" />);
+  expect(requests.filter(request => request.path === id)).toHaveLength(2);
+
+  await update(h, <SharingSurface h={h} messages={[{ ...message, version: 1 }]} connectionStatus="disconnected" />);
+  await act(async () => { await jest.advanceTimersByTimeAsync(10000); await ticks(); });
+  expect(requests.filter(request => request.path === id).length).toBeGreaterThanOrEqual(4);
+});
+
 test('a delayed live-location response cannot restore coordinates after expiry', async () => {
   const poll = deferred();
   const h = await signed({
@@ -2012,7 +2297,8 @@ test('official product composition enables release sending only after verified s
 test('two-way typing throttles draft updates, renders partner typing across reveal, and clears on send or timeout', async () => {
   const h = await signed({ enableSending: true, enableReveal: true });
   sendingServer(h, request => {
-    const message = confirmation(JSON.parse(request.body).content);
+    const body = JSON.parse(request.body);
+    const message = confirmation(body.content.trim(), body.idempotencyKey);
     h.server.messages.set('room-a', [message]);
     return http(200, message);
   });
